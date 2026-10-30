@@ -57,14 +57,16 @@ SF.Garage = (() => {
     document.getElementById('garageView').innerHTML = '';
     garagePV = null;
   }
-  // 三张地图各配一套同风格车库(地面/墙面/灯光/雾色)
+  // 四张地图各配一套同风格车库(地面/墙面/灯光/雾色); 未配的地图回退 l01
   const GARAGE_THEMES = {
     l01: { bg: 0x27301c, ground: 0x363e27, wall: 0x4c4030, wallDark: 0x3b3426, beam: 0x332a1e,
            lamp: 0xffd9a0, crate: 0x4d4a2e, barrel: 0x5c4028, hemi: [0xcad8a8, 0x222a18, 0.85], key: [0xffe2b0, 1.35], rim: [0x9fc4e8, 0.4] },
     l02: { bg: 0x1a1b20, ground: 0x43454c, wall: 0x37383e, wallDark: 0x2c2d33, beam: 0x27282e,
            lamp: 0xe8f0ff, crate: 0x3e4148, barrel: 0x4a4238, hemi: [0xaab6cc, 0x16171c, 0.8], key: [0xeaf0ff, 1.3], rim: [0xffa060, 0.5] },
     l03: { bg: 0x1b1916, ground: 0x4c4739, wall: 0x3d3a30, wallDark: 0x322f28, beam: 0x2b2923,
-           lamp: 0xcfe2ff, crate: 0x463d2f, barrel: 0x514536, hemi: [0xa8bcc8, 0x1b1915, 0.75], key: [0xdfeaff, 1.3], rim: [0xffc080, 0.45] }
+           lamp: 0xcfe2ff, crate: 0x463d2f, barrel: 0x514536, hemi: [0xa8bcc8, 0x1b1915, 0.75], key: [0xdfeaff, 1.3], rim: [0xffc080, 0.45] },
+    l07: { bg: 0x241f18, ground: 0x3e3a2c, wall: 0x453a2a, wallDark: 0x352d22, beam: 0x2e261c,
+           lamp: 0xffe0b4, crate: 0x4a4326, barrel: 0x5a4630, hemi: [0xc8c0a0, 0x201c14, 0.8], key: [0xffe8c0, 1.3], rim: [0xa8c8e8, 0.42] }
   };
 
   function disposeGroup(root) {
@@ -114,6 +116,10 @@ SF.Garage = (() => {
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // 色彩管线与战场一致(修"暗车库→亮战场"割裂): sRGB 输出 + ACES(曝光同 main.js)
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.6;   // 与战场同值
     holder.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
     scene.fog = new THREE.Fog(0x27301c, 20, 80);

@@ -422,7 +422,7 @@ function engineDeck(zoneTop, zoneRear, w, y, zC, col) {
 // 车灯/工具等小件(并入 hullSide)
 function hullKit(zone, w, y, z, col) {
   for (const sx of [-1, 1]) {
-    zone.parts.push(part(cyl(0.11, 0.11, 0.16, 8), M4x(sx * (w / 2 - 0.3), y, z, Math.PI / 2, 0, 0), [0.55, 0.52, 0.4]));
+    zone.parts.push(part(cyl(0.10, 0.10, 0.14, 8), M4x(sx * (w / 2 - 0.55), y - 0.12, z + 0.10, Math.PI / 2, 0, 0), [0.55, 0.52, 0.4]));   // 车灯(首上顶前角, 朝前安装——勿悬在侧板上缘)
     zone.parts.push(part(box(0.34, 0.2, 0.5), M4x(sx * (w / 2 + 0.05), y - 0.45, -z * 0.5), col));
     zone.parts.push(part(cyl(0.03, 0.03, 0.8, 6), M4x(sx * (w / 2 + 0.09), y - 0.75, z * 0.2, Math.PI / 2, 0, 0), [0.3, 0.28, 0.22]));   // 撬棍
   }
@@ -489,8 +489,9 @@ function buildGun(pivot, r, len, col, brake, evac) {
   barrel.parts.push(part(cyl(r, r, len - 0.5, 10), M4x(0, 0, len / 2 + 0.2, Math.PI / 2, 0, 0), col));
   if (evac) barrel.parts.push(part(cyl(r * 1.4, r * 1.4, len * 0.18, 10), M4x(0, 0, len * 0.58, Math.PI / 2, 0, 0), col));   // 抽烟装置
   if (brake) {
-    barrel.parts.push(part(cyl(r + 0.05, r + 0.05, 0.34, 10), M4x(0, 0, len - 0.28, Math.PI / 2, 0, 0), col)); // 双气室制退器
-    barrel.parts.push(part(cyl(r - 0.02, r - 0.02, 0.1, 10), M4x(0, 0, len + 0.02, Math.PI / 2, 0, 0), col));
+    barrel.parts.push(part(cyl(r * 1.55, r * 1.95, 0.20, 10), M4x(0, 0, len - 0.34, Math.PI / 2, 0, 0), col)); // 制退器前段(外挑)
+    barrel.parts.push(part(cyl(r * 1.30, r * 1.55, 0.14, 10), M4x(0, 0, len - 0.16, Math.PI / 2, 0, 0), col)); // 锥形过渡
+    barrel.parts.push(part(cyl(r, r, 0.10, 8), M4x(0, 0, len + 0.02, Math.PI / 2, 0, 0), col));               // 炮口
   }
   const muzzle = N('muzzle', { translation: [0, 0, len + 0.1] });
   gun.children.push(barrel, muzzle);
@@ -577,6 +578,9 @@ function buildRosterTank(T) {
   const H = T.hull;
   const hullSide = Z('hullSide', T.armor.side);
   for (const sx of [-1, 1]) hullSide.parts.push(part(box(0.18, H.h, H.l), M4x(sx * H.w / 2, H.y, 0), C));
+  // 首上侧斜甲(车头两侧切角): 补侧板与首上板(0.94w 窄板)间的楔形 —— 消"车头收缩"台阶(Sherman builder 同款)
+  for (const sx of [-1, 1])
+    hullSide.parts.push(part(box(0.16, H.h * 0.92, 1.15), M4x(sx * (H.w / 2 - 0.10), H.y + H.h * 0.04, H.l / 2 - 0.38, 0, 0, sx * 0.5), C));
   if (T.skirts) for (const sx of [-1, 1]) hullSide.parts.push(part(box(0.05, 0.6, H.l * 0.7), M4x(sx * (H.w / 2 + 0.38), H.y - 0.2, 0.1), C));
   fenders(hullSide, H.w / 2, H.y + H.h / 2 + 0.05, H.l * 0.92, C);
   hullKit(hullSide, H.w, H.y + H.h / 2 + 0.2, H.l / 2 - 0.15, C);
@@ -616,6 +620,8 @@ function buildRosterTank(T) {
   const top = Z('hullTop', T.armor.top);
   const deckCut = T.pike ? 0.35 : glRun + 0.45;   // 顶板前缘收到首上顶边(不再悬空探出)
   top.parts.push(part(box(H.w, 0.12, H.l - deckCut), M4x(0, H.y + H.h / 2 + 0.05, -deckCut / 2), C));
+  if (!T.pike && !T.openCab)   // 驾驶员舱盖(首上顶左前, T-54/潘兴系标志件)
+    top.parts.push(part(cyl(0.30, 0.33, 0.09, 10), M4x(-H.w * 0.27, H.y + H.h / 2 + 0.11, -0.25), C));
   engineDeck(top, rear, H.w, H.y + H.h / 2 + 0.07, -H.l / 2 + 1.2, C);
   root.children.push(top);
 
@@ -675,15 +681,17 @@ function buildRosterTank(T) {
     if (TR.kind === 'dome') {
       // 铸造圆炮塔(59式/IS-3/T-44/百人队长/V2拟物): 车床曲面轮廓(环座→最宽→弧形收顶),
       // LatheGeometry 分扇区成型: 前=炮塔正面, 侧=侧面, 后=炮塔尾部(phi=0 朝 +Z 车头)
+      // 剖面保持满宽到 60% 高再收顶(T-54 系塔基座近圆柱, 非半球一律内收); flatFront=塔前竖板(防盾安装面)
       const rr = TR.r;
       const prof = [
-        [rr * 0.86, 0], [rr * 1.00, TR.th * 0.12], [rr * 1.04, TR.th * 0.32], [rr * 0.97, TR.th * 0.54],
-        [rr * 0.82, TR.th * 0.70], [rr * 0.55, TR.th * 0.84], [rr * 0.22, TR.th * 0.93], [rr * 0.01, TR.th * 0.97]
+        [rr * 0.88, 0], [rr * 1.00, TR.th * 0.10], [rr * 1.04, TR.th * 0.26], [rr * 1.03, TR.th * 0.44],
+        [rr * 1.00, TR.th * 0.60], [rr * 0.92, TR.th * 0.72], [rr * 0.76, TR.th * 0.83], [rr * 0.46, TR.th * 0.92], [rr * 0.01, TR.th * 0.97]
       ].map(p => new THREE.Vector2(p[0], p[1]));
       const sec = (zone, a0, len) => zone.parts.push(part(new THREE.LatheGeometry(prof, 10, a0, len), M4x(0, 0, 0), C));
       sec(tFront, -1.05, 2.10);
       sec(tSide, 1.05, 1.34); sec(tSide, -2.39, 1.34);
       sec(tRear, 2.39, 1.50);
+      if (TR.flatFront) tFront.parts.push(part(box(rr * 1.30, TR.th * 0.62, 0.16), M4x(0, TR.th * 0.42, rr * 0.86), C));   // 塔前竖板(T-54A 防盾安装面)
       cupola(tRoof, -rr * 0.40, TR.th * 0.84, -rr * 0.25, C, 0.9);                                       // 弧顶上指挥塔(左后)
       turretKit(tRoof, tSide, { hw: rr * 0.52, hl: rr * 0.60, roofY: TR.th * 0.86, boxK: false }, C);
       if (TR.bustle) tRear.parts.push(part(box(rr * 1.15, TR.th * 0.42, 0.55), M4x(0, TR.th * 0.10, -rr * 0.92), C));
@@ -697,6 +705,18 @@ function buildRosterTank(T) {
       cupola(tRoof, TR.r * 0.30, TR.th + 0.10, -0.1, C, 0.85);
       turretKit(tRoof, tSide, { hw: TR.r * 0.58, hl: TR.r * 0.62, roofY: TR.th + 0.10, boxK: false }, C);
       tRoof.parts.push(part(box(0.6, 0.06, 0.44), M4x(-TR.r * 0.3, TR.th + 0.10, 0.2), C));   // 双开舱门(放平)
+    } else if (TR.kind === 'wedge') {
+      // 楔形焊接炮塔(ZTZ-99 系史照): 底宽顶窄的楔形截面(侧壁内倾) + 整体前倾首板 + 尾舱
+      // —— 替代 generic box+圆柱头(99 的塔是"三角形楔子", 不是方盒)
+      const tw = TR.w, tl = TR.l, tt = TR.th, inset = TR.inset || 0.26;
+      for (const sx of [-1, 1])
+        tSide.parts.push(part(box(0.16, tt, tl * 0.96), M4x(sx * (tw / 2 - inset / 2), ty, 0, 0, 0, sx * Math.atan2(inset, tt)), C));
+      tFront.parts.push(part(box(tw - inset * 0.6, tt * 1.06, 0.2), M4x(0, ty + 0.02, tl / 2 - 0.05, -0.30, 0, 0), C));
+      tRear.parts.push(part(box(tw - inset, tt * 0.9, 0.16), M4x(0, ty - 0.02, -tl / 2 + 0.03, 0.12, 0, 0), C));
+      if (TR.bustle !== false) tRear.parts.push(part(box(tw * 0.76, tt * 0.72, 0.66), M4x(0, ty - 0.04, -tl / 2 - 0.28), C));
+      tRoof.parts.push(part(box(tw - inset - 0.06, 0.1, tl - 0.08), M4x(0, tt + 0.05, 0), C));
+      cupola(tRoof, tw * 0.22, tt + 0.10, -tl * 0.28, C);                                        // 楔形塔自带车长塔(勿依赖下方 else)
+      turretKit(tRoof, tSide, { hw: tw * 0.42, hl: tl * 0.40, roofY: tt + 0.10, boxK: false }, C);
     } else if (TR.kind === 'osc') {
       // 摇摆炮塔(AMX-13/AMX-50 家族): 低矮托架 + 大倾角楔形上塔体
       const tw = TR.w, tl = TR.l;
@@ -735,8 +755,8 @@ function buildRosterTank(T) {
     } else if (TR.kind === 'osc') {
       cupola(tRoof, TR.w * 0.25, TR.th * 0.9 - 0.02, -0.2, C, 0.85);
       turretKit(tRoof, tSide, { hw: TR.w * 0.4, hl: TR.l * 0.45, roofY: TR.th * 0.9 + 0.02, boxK: false }, C);
-    } else {
-      cupola(tRoof, TR.w * 0.25, TR.th + 0.1, -0.2, C);
+    } else if (TR.kind === 'box') {   // 仅方塔走默认: dome/hex/wedge 已在各自分支自带 cupola+turretKit,
+      cupola(tRoof, TR.w * 0.25, TR.th + 0.1, -0.2, C);   // 漏进 else 会用未定义的 TR.w 建出 NaN 炮塔件(存量bug已修)
       turretKit(tRoof, tSide, { hw: TR.w / 2, hl: TR.l / 2, roofY: TR.th + 0.1, th: TR.th, boxK: true }, C);
     }
     const mantlet = Z('mantlet', T.armor.mantlet);
@@ -1014,15 +1034,15 @@ const ROSTER = [
   { type: 'type62', nation: 'CHN', hw: 1.25, wheels: 5, wr: 0.42, tl: 6.0, th: 0.82, evac: true,
     hull: { l: 5.9, w: 2.7, h: 0.80, y: 1.10 }, gl: 1.5, ga: 1.05, gl2: 4.2, gr: 0.085,   // 史实低矮车体(高2.25m) + 近车宽大圆塔
     armor: { glacis: 45, lower: 35, side: 25, rear: 20, top: 12, turretFront: 60, turretSide: 40, turretRear: 35, mantlet: 90 },
-    turret: { kind: 'dome', r: 1.16, th: 0.64 } },
+    turret: { kind: 'dome', r: 1.20, th: 0.82, flatFront: true } },   // 塔高径比 0.34(原 0.28 压成扁饼) + 塔前竖板
   { type: 'type59', nation: 'CHN', hw: 1.45, wheels: 5, wr: 0.45, tl: 6.4, th: 0.88, evac: true,
     hull: { l: 6.2, w: 2.9, h: 0.92, y: 1.20 }, gl: 1.7, ga: 1.05, gl2: 4.5, gr: 0.09,   // 史实低矮车体 + 近车宽大扁圆塔(史照)
     armor: { glacis: 100, lower: 100, side: 80, rear: 45, top: 20, turretFront: 130, turretSide: 100, turretRear: 80, mantlet: 160 },
-    turret: { kind: 'dome', r: 1.24, th: 0.70 } },
+    turret: { kind: 'dome', r: 1.32, th: 0.98, flatFront: true } },   // T-54A 系半球铸造塔: 高径比 0.37 + 塔前竖板(D-10T 防盾面)
   { type: 'wz111', nation: 'CHN', hw: 1.55, wheels: 7, wr: 0.44, tl: 7.1, th: 0.92, evac: true,
     hull: { l: 7.0, w: 3.1, h: 1.1, y: 1.32 }, gl: 1.9, ga: 0.79, gl2: 5.0, gr: 0.11, brake: false,
     armor: { glacis: 130, lower: 100, side: 90, rear: 60, top: 20, turretFront: 160, turretSide: 110, turretRear: 90, mantlet: 190 },
-    turret: { kind: 'dome', r: 1.15, th: 0.68, bustle: true }, wedgeShield: true },
+    turret: { kind: 'dome', r: 1.28, th: 0.95, bustle: true }, wedgeShield: true },   // 长筒塔+大尾舱(史照塔体占车长 40%)
   { type: 'chiri', nation: 'JPN', hw: 1.15, wheels: 6, wr: 0.38, tl: 6.7, th: 0.84,
     hull: { l: 6.3, w: 2.3, h: 1.1, y: 1.3 }, gl: 1.5, ga: 0.35, gl2: 3.3, gr: 0.07,
     armor: { glacis: 50, lower: 45, side: 25, rear: 20, top: 12, turretFront: 75, turretSide: 35, turretRear: 35, mantlet: 90 },
@@ -1340,15 +1360,15 @@ const ROSTER = [
   { type: 'type96', nation: 'CHN', hw: 1.45, wheels: 6, wr: 0.44, tl: 6.8, th: 0.86,
     hull: { l: 6.8, w: 3.2, h: 0.95, y: 1.2 }, gl: 1.8, ga: 0.15, gl2: 3.7,
     armor: { glacis: 180, lower: 80, side: 50, rear: 40, top: 20, turretFront: 240, turretSide: 80, turretRear: 50, mantlet: 240 },
-    turret: { kind: 'dome', r: 1.18, th: 0.72, mantletBlob: true } },
+    turret: { kind: 'dome', r: 1.30, th: 0.95, mantletBlob: true } },   // ZTZ-96 焊接楔形塔基座偏高(史照塔高径比 ~0.4)
   { type: 'type99', nation: 'CHN', hw: 1.5, wheels: 6, wr: 0.44, tl: 7.0, th: 0.88,
     hull: { l: 7.0, w: 3.3, h: 0.95, y: 1.2 }, gl: 1.9, ga: 0.15, gl2: 3.8,
     armor: { glacis: 180, lower: 60, side: 50, rear: 35, top: 20, turretFront: 250, turretSide: 80, turretRear: 50, mantlet: 250 },
-    turret: { kind: 'box', w: 2.4, l: 2.5, th: 0.8, roundFront: true } },
+    turret: { kind: 'wedge', w: 2.5, l: 2.6, th: 0.92, inset: 0.30, outerMantlet: true } },   // ZTZ-99 楔形塔(底宽顶窄+前倾首板)
   { type: 'type99a', nation: 'CHN', hw: 1.5, wheels: 6, wr: 0.44, tl: 7.0, th: 0.9, skirts: true,
     hull: { l: 7.0, w: 3.3, h: 1.0, y: 1.22 }, gl: 1.9, ga: 0.15, gl2: 3.8,
     armor: { glacis: 190, lower: 65, side: 55, rear: 35, top: 20, turretFront: 270, turretSide: 85, turretRear: 50, mantlet: 270 },
-    turret: { kind: 'box', w: 2.45, l: 2.55, th: 0.85, roundFront: true } },
+    turret: { kind: 'wedge', w: 2.55, l: 2.65, th: 0.96, inset: 0.32, outerMantlet: true } },
   // 以色列 / 瑞典 / 韩国
   { type: 'merkava3', nation: 'ISR', hw: 1.55, wheels: 7, wr: 0.40, tl: 7.0, th: 0.95, skirts: true,
     hull: { l: 7.0, w: 3.3, h: 1.2, y: 1.3 }, gl: 2.0, ga: 0.1, gl2: 3.5,
@@ -1703,6 +1723,108 @@ function collectHitGeo(root, wantGeo) {
   return out;
 }
 
+/* ============ 命中几何烘焙(--bake-hitgeo): 抽取三角面汤 + 车体轮廓凸包 ============
+   与 partBoxes(有向盒表)并存的第二判定数据源: 真·三角网, 零 THREE(浏览器/服务器同函数)。
+   - zones[].tris: 每部位三角面(父空间, 9 浮点/三角形), 按 cell 网格抽取 —— 每格保留面积
+     最大三角形, 三角形 3 顶点格+重心格四重标记保连续覆盖; gun/mantlet 用 0.05m 保炮管
+     命中, 其余部位 0.1m(轮廓误差 ≤10cm, 交战视距外即"像素级")
+   - zones[].bb: 部位 AABB(父空间) —— sim-engine 探针宽相位(先盒后网)
+   - fp: 车体(根空间 hull 系与 tracks 区)XZ 投影凸包 —— 移动碰撞多边形(炮塔/炮管空间不入包:
+     炮管外挑薄, 入凸包会吞掉车首形; 凸包顶点 1mm 量化)
+   坐标统一 1mm 量化: JSON 体积减半 + 双侧确定性(判定精度需求远粗于此)。 */
+function decimateTris(positions, cell) {
+  const best = new Map();          // 格键 → {a: 面积, o: 三角形在 positions 中的偏移}
+  const triN = (positions.length / 9) | 0;
+  for (let t = 0; t < triN; t++) {
+    const o = t * 9;
+    const ax = positions[o], ay = positions[o + 1], az = positions[o + 2];
+    const bx = positions[o + 3], by = positions[o + 4], bz = positions[o + 5];
+    const cx = positions[o + 6], cy = positions[o + 7], cz = positions[o + 8];
+    if (![ax, ay, az, bx, by, bz, cx, cy, cz].every(Number.isFinite)) continue;   // NaN 护栏(存量模型瑕疵, 同 part-boxes)
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    const area = Math.sqrt(nx * nx + ny * ny + nz * nz) * 0.5;
+    if (!(area > 1e-9)) continue;   // 退化三角形(零面积)不入网格
+    const mark = (x, y, z) => {
+      const k = ((x / cell) | 0) + ',' + ((y / cell) | 0) + ',' + ((z / cell) | 0);
+      const e = best.get(k);
+      if (!e || area > e.a) best.set(k, { a: area, o });
+    };
+    mark(ax, ay, az); mark(bx, by, bz); mark(cx, cy, cz);
+    mark((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3);
+  }
+  const seen = new Set(), out = [];
+  for (const e of best.values()) {
+    if (seen.has(e.o)) continue;
+    seen.add(e.o);
+    for (let i = 0; i < 9; i++) out.push(Math.round(positions[e.o + i] * 1000) / 1000);   // 1mm 量化
+  }
+  return out;
+}
+
+// XZ 投影凸包(单调链, 逆时针)
+function convexHullXZ(pts) {
+  const P = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = (rev) => {
+    const h = [];
+    for (let i = rev ? P.length - 1 : 0; rev ? i >= 0 : i < P.length; rev ? i-- : i++) {
+      const p = P[i];
+      while (h.length >= 2 && cross(h[h.length - 2], h[h.length - 1], p) <= 0) h.pop();
+      h.push(p);
+    }
+    h.pop();
+    return h;
+  };
+  return half(false).concat(half(true));
+}
+
+function bakeHitGeo(root) {
+  const out = { turretPivot: null, gunPivot: null, gunParent: 'root', zones: [], fp: [] };
+  const fpPts = [];
+  (function walk(n, space) {
+    if (n.name === 'turret') out.turretPivot = n.translation || [0, 0, 0];
+    if (n.name === 'gun') { out.gunPivot = n.translation || [0, 0, 0]; out.gunParent = space; }
+    const mySpace = n.name === 'turret' ? 'turret' : (n.name === 'gun' ? 'gun' : space);
+    if (n.extras && n.extras.zone && n.parts && n.parts.length) {
+      const z = n.extras.zone;
+      const cell = (z === 'gun' || z === 'mantlet') ? 0.05 : 0.1;
+      let tris = [];
+      for (const pt of n.parts) tris = tris.concat(decimateTris(pt.positions, cell));
+      if (tris.length) {
+        let mnx = 1e9, mny = 1e9, mnz = 1e9, mxx = -1e9, mxy = -1e9, mxz = -1e9;
+        for (let i = 0; i < tris.length; i += 3) {
+          if (tris[i] < mnx) mnx = tris[i]; if (tris[i] > mxx) mxx = tris[i];
+          if (tris[i + 1] < mny) mny = tris[i + 1]; if (tris[i + 1] > mxy) mxy = tris[i + 1];
+          if (tris[i + 2] < mnz) mnz = tris[i + 2]; if (tris[i + 2] > mxz) mxz = tris[i + 2];
+        }
+        out.zones.push({ z, armor: n.extras.armor || 0, p: mySpace, bb: [mnx, mny, mnz, mxx, mxy, mxz], tris });
+      }
+      // 车体轮廓来源: 根空间非炮管区(履带最宽 + 车体各处); 炮塔/炮管空间不入凸包
+      if (mySpace === 'root' && z !== 'gun' && z !== 'mantlet') {
+        for (const pt of n.parts) {
+          const P = pt.positions;
+          for (let i = 0; i < P.length; i += 3) {
+            if (!Number.isFinite(P[i]) || !Number.isFinite(P[i + 2])) continue;
+            fpPts.push([P[i], P[i + 2]]);
+          }
+        }
+      }
+    }
+    for (const c of n.children || []) walk(c, mySpace);
+  })(root, 'root');
+  const seen = new Set(), fp = [];
+  for (const p of convexHullXZ(fpPts)) {
+    const x = Math.round(p[0] * 1000) / 1000, z = Math.round(p[1] * 1000) / 1000;
+    const k = x + ',' + z;
+    if (seen.has(k)) continue;
+    seen.add(k); fp.push(x, z);
+  }
+  out.fp = fp;
+  return out;
+}
+
 const MODE = process.argv[2] || '';
 if (MODE === '--part-boxes' || MODE === '--emit-hit-geo') {
   const CFJ = path.join(__dirname, '..', 'client', 'js', 'config.js');
@@ -1731,10 +1853,32 @@ if (MODE === '--part-boxes' || MODE === '--emit-hit-geo') {
     fs.writeFileSync(CFJ, cfg);
     console.log(`部位 OBB 表已写入 ${CFJ} (${Object.keys(all).length} 型, ${(block.length / 1024).toFixed(0)}KB)`);
   }
+} else if (MODE === '--bake-hitgeo') {
+  // 命中几何(抽取三角面汤 + 车体轮廓凸包) → client/assets/hitgeo/<type>.json(运行时按车型懒加载)
+  const OUT = path.join(__dirname, '..', 'client', 'assets', 'hitgeo');
+  fs.mkdirSync(OUT, { recursive: true });
+  const stemToType = { 'm4-sherman': 'sherman', 'm4a3e8': 'sherman76', 'm4a3e2-jumbo': 'jumbo', 'm18-hellcat': 'hellcat', 'enemy-medium': 'medium', 'enemy-td': 'td', 'enemy-heavy': 'heavy' };
+  let totalTris = 0, totalBytes = 0, nTypes = 0;
+  for (const t of TANKS) {
+    wheelSeq = 0;
+    const stem = t.file.replace(/\.glb$/, '');
+    const type = stemToType[stem] || stem;
+    const g = bakeHitGeo(t.build());
+    const buf = JSON.stringify(g);
+    fs.writeFileSync(path.join(OUT, type + '.json'), buf);
+    totalTris += g.zones.reduce((s, z) => s + z.tris.length / 9, 0);
+    totalBytes += buf.length; nTypes++;
+  }
+  console.log(`命中几何已烘焙 → ${OUT} (${nTypes} 型, ${totalTris} 三角形, ${(totalBytes / 1e6).toFixed(1)}MB)`);
 } else {
 
+// 可选单车型过滤(试点迭代用): node tools/build-models.js <车型文件 stem 或引擎类型名>
+// 例: node tools/build-models.js m4-sherman  → 只重生成 m4-sherman.glb(命中几何/partBoxes 不受影响)
+const ONLY = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : '';
+const want = (t) => !ONLY || t.file === ONLY + '.glb' || t.file.replace(/\.glb$/, '') === ONLY;
 fs.mkdirSync(OUT_DIR, { recursive: true });
 for (const t of TANKS) {
+  if (!want(t)) continue;
   wheelSeq = 0;
   const root = t.build();
   // 契约自检: 分区齐全 + 枢轴存在 + 装甲数值正确

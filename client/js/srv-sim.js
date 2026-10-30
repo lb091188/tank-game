@@ -89,8 +89,11 @@ SF.SrvSim = (() => {
   }
 
   /* ---------- 坦克状态桩(netId 键控, 字段集 = engine 读写清单, 与 SF.Tank 同形) ---------- */
+  // 车型命中几何按需加载(create() 注入): 浏览器侧 assets.js 已预载(空操作), 服务器侧 fs 同步读
+  let ensureHitGeoFn = null;
   function makeTank(pl, opts) {
     const spec = SF.CFG.vehicles[pl.tank] || SF.CFG.vehicles.sherman;
+    if (ensureHitGeoFn) ensureHitGeoFn(pl.tank);   // 判伤/轮廓数据就绪(同步, 无竞态)
     const _al = spec.gun.autoloader;
     return {
       type: pl.tank, spec, netId: pl.id, name: pl.name || ('#' + pl.id),
@@ -111,22 +114,25 @@ SF.SrvSim = (() => {
     };
   }
 
-  /* ---------- 注入裁判: OBB 部位命中(与浏览器 combat.js 同一实现) + takeHit/takeRam 数值结算 ---------- */
+  /* ---------- 注入裁判: 三角网/OBB 部位命中(与浏览器 combat.js 同一实现) + takeHit/takeRam 数值结算 ---------- */
   function makeJudge(dispatch) {
     const G = (typeof globalThis !== 'undefined') ? globalThis : null;   // vm 上下文 = 调试计数器挂点(admin 可读)
     return {
       probeTank(sh, tk, ox, oy, oz, dx, dy, dz, segLen) {
         if (G) { G.__j = G.__j || { probes: 0, hits: 0, nulls: 0, lastNull: '' };
           G.__j.probes++;
-          const r = SF.SimEngine.probeTankOBB(tk, ox, oy, oz, dx, dy, dz, segLen);
+          const r = SF.SimEngine.probeTankMesh(tk, ox, oy, oz, dx, dy, dz, segLen);
           if (r) G.__j.hits++; else { G.__j.nulls++; if (G.__j.nulls <= 3) G.__j.lastNull = `tk=${tk.type} tkY=${(tk.y || 0).toFixed(1)} shY=${oy.toFixed(1)} dist=${Math.hypot(tk.x - ox, tk.z - oz).toFixed(0)}`; }
           return r;
         }
-        return SF.SimEngine.probeTankOBB(tk, ox, oy, oz, dx, dy, dz, segLen);
+        return SF.SimEngine.probeTankMesh(tk, ox, oy, oz, dx, dy, dz, segLen);
       },
       // vehicle.js takeHit 可计算子集(阶段2 起由引擎直出 hit/destroyed —— 评审修改要求#6 的阶段2形态)
       onHitTank(sh, tk, hit, segDir) {
         if (!tk.alive) return;
+        // 阶段3 AI 修复: 中弹 = 确切知道挨打方位(与单机 vehicle.takeHit → ai.onHurt 同语义:
+        // heard 上报 + 全队 intel level 2 + 无线电呼叫支援), 联机原本缺失
+        if (tk.ai && tk.ai.onHurt) tk.ai.onHurt(sh.owner);
         const A = SF.CFG.armor;
         const incidence = Math.acos(Math.min(1, Math.max(-1, -(hit.normal.x * segDir.x + hit.normal.y * segDir.y + hit.normal.z * segDir.z))));
         const armor = hit.armor || 0, cal = sh.cal;
@@ -160,6 +166,7 @@ SF.SrvSim = (() => {
       // 撞击承伤(vehicle.js takeRam 数值子集)
       takeRam(target, shooter, dmg) {
         if (!target.alive || dmg <= 0) return;
+        if (target.ai && target.ai.onHurt) target.ai.onHurt(shooter);   // 被撞同样确切知道来者方位(单机 takeRam 同语义)
         target.hp -= dmg;
         if (target.hp <= 0 && target.alive) { target.hp = 0; target.alive = false; dispatch('kill', { id: target.netId, by: shooter.netId, p: [target.x, target.y + 1, target.z] }); }
         dispatch('hit', { s: shooter.netId, g: target.netId, kind: 'ram', dmg, module: 0, p: [target.x, target.y + 1, target.z] });
@@ -169,10 +176,22 @@ SF.SrvSim = (() => {
 
   /* ---------- 房实例 ---------- */
   function create(opts) {
-    // opts: {heights, terrainCfg, coversRaw, seed, timeLimit=180, players:[{id,name,tank,team}],
-    //        onEvent(k,d), onEnd(scoreRows)}
+    // opts: {heights, terrainCfg, coversRaw, collision, seed, timeLimit=180, players:[{id,name,tank,team}],
+    //        onEvent(k,d), onEnd(scoreRows), ensureHitGeo(type)}
     const T = SF.Sim.makeTerrain(opts.heights, opts.terrainCfg);
-    const coversList = (opts.coversRaw || []).map(coverCol);
+    // 掩体碰撞表: bake 数据(collision.json, 与浏览器 CoverField 同源同变换)优先 —— 轮廓多边形
+    // 贴模型, 且消除 coverCol 手调常量双份定义; 条目缺失/文件不匹配时回退 coverCol(存量行为)
+    const coll = opts.collision && opts.collision.covers;
+    const coversList = (opts.coversRaw || []).map((c, i) => {
+      const col = coverCol(c);
+      const b = coll && coll[i];
+      if (b && b.fp && Math.abs(b.x - col.x) < 1 && Math.abs(b.z - col.z) < 1) {
+        col.fp = b.fp; col.r = b.r; col.h = b.h;
+        col.blocksMove = b.blocksMove; col.blocksShells = b.blocksShells; col.blocksSpot = b.blocksSpot;
+      }
+      return col;
+    });
+    ensureHitGeoFn = opts.ensureHitGeo || null;   // 车型命中几何按需加载(服务器 fs 同步读)
     const rng = mulberry32((opts.seed >>> 0) || 1);
     // dispatch: 模拟 → 房间外的事件出口(kill 分支同时记账+排队重生; 先指基础出口, 尾部换成全功能版)
     let dispatch = (k, d) => { if (opts.onEvent) opts.onEvent(k, d); };
@@ -492,7 +511,25 @@ SF.SrvSim = (() => {
             if (t.input.fire) globalThis.__srvDbg.inFire = (globalThis.__srvDbg.inFire || 0) + 1;
           }
           SF.SimEngine.updateTank(t, inp, dt, envOf(t));
-          if (inp.fire) { const okF = SF.SimEngine.fire(t, { shells: { field: shells } }, muzzleOf(t), aimDirOf(t), dispatch); if (globalThis.__srvDbg) globalThis.__srvDbg.fired = (globalThis.__srvDbg.fired || 0) + (okF ? 1 : 0); }
+          if (inp.fire) {
+            const okF = SF.SimEngine.fire(t, { shells: { field: shells } }, muzzleOf(t), aimDirOf(t), dispatch);
+            if (globalThis.__srvDbg) globalThis.__srvDbg.fired = (globalThis.__srvDbg.fired || 0) + (okF ? 1 : 0);
+            // 阶段3 AI 修复: 人类开炮 → 全队 AI 听声判位 + 全队情报刷新(与单机 main.js bindBus
+            // 'fire' 同语义: 逐车 heard 在 ai.onHeard 内按距离误差; 情报误差 16+minD*0.07,
+            // level 2 新鲜度保留)。联机服务器权威段原本整条听声链缺失, 远距离开炮 AI 零反应。
+            if (okF && coop && t.team === 0 && worldRef) {
+              let minD = 1e9;
+              for (const e of worldRef.enemies) if (e.alive) minD = Math.min(minD, SF.Util.dist2d(e.x, e.z, t.x, t.z));
+              if (minD < SF.CFG.ai.shotHearing) {
+                const err = 16 + minD * 0.07;
+                const old = worldRef.intel;
+                worldRef.intel = { x: t.x + (Math.random() - .5) * 2 * err, z: t.z + (Math.random() - .5) * 2 * err,
+                  t: time, level: (old.level === 2 && time - old.t < SF.CFG.ai.memoryTime) ? 2 : 1 };
+                for (const e of worldRef.enemies)
+                  if (e.alive && e.ai && e.ai.onHeard) e.ai.onHeard(t.x, t.z);
+              }
+            }
+          }
         }
         shells.update(dt, envT);
         if (!coop) {

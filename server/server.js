@@ -116,9 +116,30 @@ function loadMapData(mapKey) {
     }
   }
   const data = { heights, terrainCfg: J.terrain, coversRaw: J.covers, waves: J.waves || [], repairBetweenWaves: J.repairBetweenWaves || null };
+  // 掩体碰撞几何(build-collision.js 烘焙, 与浏览器 CoverField 同源): 缺失回退 coverCol 盒/圆
+  let collision = null;
+  try { collision = JSON.parse(fs.readFileSync(path.join(dir, 'collision.json'), 'utf8')); }
+  catch (e) { console.warn(`[srv-sim] ${meta.dir} 无 collision.json, 掩体回退盒/圆碰撞`); }
+  data.collision = collision;
   mapDataCache.set(meta.id, data);
-  console.log(`[srv-sim] 地图数据 ${meta.id}(${meta.dir}): ${w}x${h} 高程, ${J.covers.length} 掩体`);
+  console.log(`[srv-sim] 地图数据 ${meta.id}(${meta.dir}): ${w}x${h} 高程, ${J.covers.length} 掩体${collision ? `(轮廓 ${collision.covers.filter(Boolean).length})` : ''}`);
   return data;
+}
+// 车型命中几何(build-models.js --bake-hitgeo 烘焙): 按车型 fs 同步读入房间 vm 的 SF.CFG.hitGeo。
+// 进程级缓存(纯 JSON 只读, 房间间共享); 类型名白名单消毒(仿 MODELS, 防路径穿越);
+// 缺失仅警告 —— probeTankMesh 自动回退 OBB 判定(存量行为)
+const hitGeoCache = new Map();
+function makeEnsureHitGeo(SFg) {
+  return (type) => {
+    if (typeof type !== 'string' || !/^[a-z0-9-]+$/.test(type) || SFg.CFG.hitGeo[type]) return;
+    let g = hitGeoCache.get(type);
+    if (g === undefined) {
+      try { g = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'hitgeo', type + '.json'), 'utf8')); }
+      catch (e) { g = null; console.warn(`[srv-sim] 命中几何缺失(回退 OBB 判定): ${type}`); }
+      hitGeoCache.set(type, g);
+    }
+    if (g) SFg.CFG.hitGeo[type] = g;
+  };
 }
 // 60Hz 房间 tick(单一定时器驱动全部 sim 房; 20Hz 广播快照; tick 时长进 p95 窗口供 admin 探针)
 const srvStats = { ticks: [] };
@@ -502,9 +523,10 @@ wss.on('connection', (ws) => {
           const md = loadMapData(room.map || 'l01');
           room.gameCtx = newGameCtx();
           room.sim = room.gameCtx.SF.SrvSim.create({
-            heights: md.heights, terrainCfg: md.terrainCfg, coversRaw: md.coversRaw,
+            heights: md.heights, terrainCfg: md.terrainCfg, coversRaw: md.coversRaw, collision: md.collision,
             waves: md.waves, repairWaves: md.repairBetweenWaves,
             hasModel: (k) => MODELS.has(k),
+            ensureHitGeo: makeEnsureHitGeo(room.gameCtx.SF),   // 车型命中几何按需读入本房 vm
             mode: room.mode,
             seed, timeLimit: 180,   // 与 start 广播同一颗 seed(权威端不二次取随机)
             players: roomState(room).map(pl => ({ id: pl.id, name: pl.name, tank: pl.tank, team: pl.team })),

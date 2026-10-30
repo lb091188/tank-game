@@ -589,14 +589,10 @@ SF.AI = class {
     this._coverT = 0; this._coverEnterT = -9; this._revStuckT = 0; this._hideChkT = -9; this._coverSpotOK = false;
 
     // 听觉: 玩家开炮 → 炮声全图可闻, 记下大致方位(误差随距离增大: 远处只知个大概)
+    // (逻辑收敛进 onHeard: 主线程 Bus 与服务器 srv-sim 同一入口, 且 alert 态重置搜剿时钟)
     SF.Bus.on('fire', (e) => {
-      if (this.tank.alive && (e.tank.isPlayer || e.tank.team === 0)) {   // 合作: 任何玩家开炮都会被听见
-        const d = SF.Util.dist2d(this.tank.x, this.tank.z, e.tank.x, e.tank.z);
-        if (d < SF.CFG.ai.shotHearing) {
-          const err = 14 + d * 0.06;
-          this.heard = { x: e.tank.x + (Math.random() - 0.5) * 2 * err, z: e.tank.z + (Math.random() - 0.5) * 2 * err, t: world2time() };
-        }
-      }
+      if (this.tank.alive && (e.tank.isPlayer || e.tank.team === 0))   // 合作: 任何玩家开炮都会被听见
+        this.onHeard(e.tank.x, e.tank.z);
     });
   }
 
@@ -613,6 +609,21 @@ SF.AI = class {
     if (!this.seenNow) this.lastSeen = { x: hx, z: hz, vx: 0, vz: 0, t: nowT() };
     SF.Bus.emit('aiRadio', { from: this.tank, x: hx, z: hz });   // 呼叫支援(不限距离)
     if (this.state === 'patrol') { this.state = 'alert'; this._alertT = nowT(); }
+  }
+
+  /* ---------- 听见炮声(公开入口, 主线程 Bus 'fire' 与服务器 srv-sim 共用) ----------
+     与构造函数里的 fire 监听同一套误差语义(14+d*0.06, 远处只知个大概); 额外:
+     alert 态下每一声炮响重置搜剿时钟(_alertT) —— 玩家持续开火则包抄不中断
+     (兑现搜剿超时注释"玩家一直开炮则情报持续刷新, 搜剿不结束"的原义; 旧实现只由
+     world.intel 刷新间接维持, 单发狙击/装填间隔 >26s 就会掉头回巡逻) */
+  onHeard(x, z) {
+    if (!this.tank.alive) return;
+    const d = SF.Util.dist2d(this.tank.x, this.tank.z, x, z);
+    if (d >= SF.CFG.ai.shotHearing) return;
+    const err = 14 + d * 0.06;
+    this.heard = { x: x + (Math.random() - 0.5) * 2 * err, z: z + (Math.random() - 0.5) * 2 * err, t: nowT() };
+    if (this.state === 'patrol') { this.state = 'alert'; this._alertT = nowT(); }
+    else if (this.state === 'alert') this._alertT = nowT();   // 新炮声 = 搜剿时钟归零
   }
 
   /* ---------- 感知 ---------- */
@@ -1464,7 +1475,11 @@ SF.AI = class {
           if (this._station) { bx = this._station.x; bz = this._station.z; }
           else {
             const B0 = this.bandFor(), ringR = (B0[0] + B0[1]) * 0.5;   // 支援架枪环半径同源交战带(低难度恒原带)
-            bx = tgt.x + Math.sin(this.flankSlot) * ringR; bz = tgt.z + Math.cos(this.flankSlot) * ringR;
+            // 环位钳位(阶段3): 目标半径 = min(当前距情报点, 环半径) —— 已在环内的车只做
+            // 扇区横移, 绝不为"到环位"而远离情报点(旧实现直接把环内的车往外赶, 观感=掉头走人)
+            const curD = SF.Util.dist2d(t.x, t.z, tgt.x, tgt.z);
+            const rr = Math.min(curD, ringR);
+            bx = tgt.x + Math.sin(this.flankSlot) * rr; bz = tgt.z + Math.cos(this.flankSlot) * rr;
           }
           if (SF.Util.dist2d(t.x, t.z, bx, bz) > 10) this.navigate(bx, bz, dt, world);
           else { this.input.throttle = 0; this.input.steer = 0; }
@@ -1478,7 +1493,11 @@ SF.AI = class {
         if (this._station) { bx = this._station.x; bz = this._station.z; ringR = 90; }
         else {
           const B = this.bandFor(); ringR = hurtRecent ? B[0] * 0.7 : (B[0] + B[1]) * 0.5;
-          bx = tgt.x + Math.sin(this.flankSlot) * ringR; bz = tgt.z + Math.cos(this.flankSlot) * ringR;
+          // 环位钳位(阶段3): 目标半径 = min(当前距情报点, 环半径) —— 远车收敛到环位, 环内车
+          // 只沿扇区横移/压近, 永不后退(与"等待突入次序"分支同一不变量)
+          const curD = SF.Util.dist2d(t.x, t.z, tgt.x, tgt.z);
+          const rr = Math.min(curD, ringR);
+          bx = tgt.x + Math.sin(this.flankSlot) * rr; bz = tgt.z + Math.cos(this.flankSlot) * rr;
         }
         if (SF.Util.dist2d(t.x, t.z, bx, bz) > 12) {
           this.navigate(bx, bz, dt, world);   // 环位接近不挂预瞄: 环位在敌侧方, 航向横穿 60~90° 侧露带, 拖慢转向=漏屁股
@@ -1486,10 +1505,12 @@ SF.AI = class {
           this.input.throttle = 0; this.input.steer = 0;   // 角色站位者就位即守位(游走搜索会拖离站位)
         } else {
           // 包围圈就位仍未接触: 围绕情报点游走搜索(偏向内圈, 更敢掏)
+          // 搜索半径同样钳到当前距情报点(阶段3): 随机游走点绝不比车当前位置更远, 防"穿到背后"
           this._searchT -= dt;
           if (this._searchT <= 0 || !this._searchPt) {
             this._searchT = 3.5 + Math.random() * 3.5;
-            const rr = Math.random() < 0.5 ? ringR * 0.55 : ringR;
+            const rr = Math.min(SF.Util.dist2d(t.x, t.z, tgt.x, tgt.z),
+                                Math.random() < 0.5 ? ringR * 0.55 : ringR);
             this._searchPt = { x: U.clamp(tgt.x + (Math.random() - .5) * 2 * rr, -430, 430),
                                z: U.clamp(tgt.z + (Math.random() - .5) * 2 * rr, -430, 430) };
           }

@@ -81,7 +81,12 @@ function key(code, type, mods = {}) {
       }
     });
     await send('Runtime.enable');
+    // 行为门禁固定 low 画质档: 本工具断言的是驾驶/开炮/命中/HUD 行为(与画质预设无关),
+    // 而 time≥0.9×SECONDS 判据在 SwiftShader(CPU 光栅)下对填充率极敏感 —— high 档的
+    // dpr2/阴影2048/ACES/bumpMap 会把它压到 0.75 附近沦为"渲染快慢"噪声。视觉增益由
+    // tools/map-shot.js(真渲染截图)单独验收, 不掺进行为判据。
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      try { localStorage.setItem('sf_gfx', JSON.stringify({ preset: 'low' })); } catch (e) {}
       window.__nanStacks = [];
       const _ce = console.error;
       console.error = function (...a) {

@@ -51,8 +51,10 @@ SF.Sim = (() => {
     return { h: heights, res, size, half, cell, heightAt, losBlocked, slopeAhead, gradAt };
   }
 
-  /* ---------- 掩体遮挡: 包围圆粗剔除 + OBB/圆精确 + 高度比较; 返回沿射线最近命中(-1 无) ----------
-     list = CoverField 的碰撞列表(col 对象), heightAt = 地形高程采样(注入, 不读全局) */
+  /* ---------- 掩体遮挡: 包围圆粗剔除 + 多边形/OBB/圆精确 + 高度比较; 返回沿射线最近命中(-1 无) ----------
+     list = CoverField 的碰撞列表(col 对象), heightAt = 地形高程采样(注入, 不读全局)。
+     阶段3: col.fp(模型轮廓凸包, build-collision.js 烘焙)存在时走射线-凸多边形(贴模型);
+     否则回退 OBB/圆(存量路径) */
   function coversBlocked(list, heightAt, ox, oz, oy, dx, dz, len, dy, spot) {
     let best = -1;
     for (let i = 0; i < list.length; i++) {
@@ -60,7 +62,8 @@ SF.Sim = (() => {
       if (!(c.blocksShells || (spot && c.blocksSpot))) continue;
       const t0 = SF.Util.rayCircle(ox, oz, dx, dz, len, c.x, c.z, c.r);
       if (t0 < 0) continue;
-      const t = c.shape === 'box' ? SF.Util.rayObb(ox, oz, dx, dz, len, c) : t0;
+      const t = c.fp ? SF.Util.rayPoly(ox, oz, dx, dz, len, c._fpP || (c._fpP = { x: c.x, z: c.z, yaw: c.yaw || 0, pts: c.fp }))
+               : c.shape === 'box' ? SF.Util.rayObb(ox, oz, dx, dz, len, c) : t0;
       if (t < 0 || (best >= 0 && t >= best)) continue;
       // WoT: 观察者身边 50m 内的软质草本(草丛/树篱/草垛)对视线透明 —— 视野里看得见就点得亮
       if (spot && c.blocksSpot && !c.blocksShells && t < 50) continue;

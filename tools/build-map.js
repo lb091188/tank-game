@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// build-map.js — 生成五张地图资产（零 npm 依赖）
-// 用法: node tools/build-map.js [l01|l02|l03|l04|l05|all]
+// build-map.js — 生成七张地图资产（零 npm 依赖）
+// 用法: node tools/build-map.js [l01|l02|l03|l04|l05|l06|l07|all]
 //   l01 诺曼底遭遇战(树篱田野) / l02 城市巷战(废墟街区) / l03 山川高地(峡谷隘口)
 //   l04 东线平原(开阔炮战+反坦克壕) / l05 荒漠机场(跑道机堡+断续沙脊)
+//   l06 冬境河谷(冰河走廊+谷壁高地) / l07 铁道丘陵(三线攻防+中央台地)
 // 输出: client/assets/maps/<dir>/{heightmap.png, map.json} —— 手改 json 即改关卡
 'use strict';
 const fs = require('fs');
@@ -42,9 +43,10 @@ const fbm = (x, z) => n1(x, z) * 0.55 + n2(x, z) * 0.3 + n3(x, z) * 0.15;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ss = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const gauss = (d, w) => Math.exp(-(d * d) / (2 * w * w));
-// 不可攀陡壁剖面(平顶台地/mesa): 边缘梯度 ≈2.7×h/w, 经两次 3×3 网格平滑后仍远超 爬坡极限×1.25
-// → 车辆梯度判定视为墙, 之字迂回/斜向逼近都上不去; h 取负 = 陡壁深沟
-const cliffBump = (d, w, h) => { const t = clamp((w - d) / (w * 0.55) + 0.5, 0, 1); return t * t * (3 - 2 * t) * h; };
+// 不可攀陡壁剖面(平顶台地/mesa): 边缘梯度 ≈1.5×h/(c·w), 经两次 3×3 网格平滑后仍远超 爬坡极限×1.25
+// → 车辆梯度判定视为墙, 之字迂回/斜向逼近都上不去; h 取负 = 陡壁深沟。c=裙摆系数(0.55 原值;
+// 1.2 = 更长裙摆, 峰值梯度 1.5h/1.2w≈65° 仍不可攀, 但"一刀切立面"变"陡坡+碎石裙", 崖感不突兀)
+const cliffBump = (d, w, h, c = 0.55) => { const t = clamp((w - d) / (w * c) + 0.5, 0, 1); return t * t * (3 - 2 * t) * h; };
 const cliffSeg = (x, z, ax, az, bx, bz, w, h) => cliffBump(distSeg(x, z, ax, az, bx, bz), w, h);
 // 带登坡道的沙脊: w 宽度沿脊线变化——ramps 槽位(线段参数 0..1, 一般取 0.5 中点)局部展宽到 wr 成可爬坡道,
 // 其余保持 w 陡壁断面(梯度≈2.7×h/w 远超挡墙阈, 上不去; 滑落机制兜底: 断面滑下 ≤4.5m/s 不摔死)。
@@ -59,17 +61,30 @@ function ridgeSeg(x, z, ax, az, bx, bz, w, h, ramps, wr) {
 // 陡壁山(可玩性基本件, 替代对称笋尖): 一侧悬崖(不可攀, 但站上去可沿坡慢慢滑下), 对侧缓环坡可开车上顶;
 // 平顶=卖头/俯瞰位。phi=缓坡开口方位角(atan2 系, 东=π/2 南=0 西=-π/2 北=π), 反侧即悬崖。
 // 坡面做旧: 等高线低频蜿蜒(不是规整几何体) + 缓坡中途两道浅垄(卖头小平台, 打断一坡到顶)
-function cliffHill(x, z, cx, cz, H, phi, wCliff, wRamp) {
+// opt(全部可选, 缺省=原行为 —— 既有六张图逐字节不变):
+//   soft  悬崖侧裙摆系数(默认 0.55): 1.2 把"墙根 4m 内 78°"改为 ~9m 裙摆的 65° 陡坡(仍>36° 不可攀),
+//         立面不再一刀切 —— 治"高地突兀"的主参数
+//   foot  崖脚碎石围台高度(默认 0): 悬崖侧墙根外一道 gauss 低台(幅度 foot×0.14, σ=foot),
+//         墙→缓台→平地的三段轮廓; 只作用于悬崖侧(1-k), 缓坡侧不受影响
+//   ridges 坡面浅垄槽位(默认 [0.42,0.72]): 三道=[0.34,0.58,0.8] 更碎的小平台节奏
+function cliffHill(x, z, cx, cz, H, phi, wCliff, wRamp, opt) {
+  const soft = (opt && opt.soft) || 0.55, foot = (opt && opt.foot) || 0;
+  const ridges = (opt && opt.ridges) || [0.42, 0.72];
   const dx = x - cx, dz = z - cz, d0 = Math.hypot(dx, dz);
   if (d0 > wRamp * 1.34) return 0;
   const wob = 1 + (n2((x + 400) / 400, (z + 400) / 400) - 0.5) * 0.14;   // 等高线蜿蜒 ±7%
   const d = d0 * wob;
   let k = (Math.cos(Math.atan2(dx, dz) - phi) + 1) / 2;   // 1=缓坡侧, 0=悬崖侧
   k = ss(0.18, 0.82, k);                                   // 收窄过渡带: 悬崖弧与环坡弧各占大半
-  let h = cliffBump(d, wCliff + (wRamp - wCliff) * k, H);
+  // 悬崖侧用 soft 裙摆, 缓坡侧保持 0.55(可登坡度是验证过的); soft=0.55 时两侧同参=原行为
+  const c = k < 0.5 ? soft : 0.55;
+  let h = cliffBump(d, wCliff + (wRamp - wCliff) * k, H, c);
+  if (foot > 0 && k < 0.5) {                                // 崖脚碎石围台(仅悬崖侧)
+    h += gauss(d - wCliff * 1.05, foot) * foot * 0.14 * (1 - k);
+  }
   if (h > 0.5 && h < H - 1) {                              // 只在坡面(非顶非麓)叠浅垄
     const rx = Math.sin(phi), rz = Math.cos(phi);
-    for (const t of [0.42, 0.72])
+    for (const t of ridges)
       h += gauss(Math.hypot((x - (cx + rx * wRamp * t)) * 0.8, z - (cz + rz * wRamp * t)), 8) * 0.9;
   }
   return h;
@@ -648,6 +663,123 @@ function coversL06(add, rng) {
   add('rock', -190, -45, rng() * 6, 1.3); bushPatch(add, rng, -196, -52, 2);  // 西北山登顶道口外锚点
 }
 
+/* ---------- 地形感知布点工具(l07 起用, 替代"手写循环+注释里的人工修正") ----------
+   slopeOk: 中心 ±6m 四点梯度最大值 ≤ lim 才放 —— 硬掩体不上陡坡(不会悬空/插坡),
+     修 l02 offHill02 参数与 terrain 不同步的覆辙(此处直接传 terrain 函数本身, 同源)
+   crestLine/crestArc: 沿线段/圆弧棱线布硬掩体, 坡陡处自动跳过 —— 山脊/台地棱线的战术硬点 */
+function slopeOk(h, x, z, lim = 0.34) {
+  return Math.max(
+    Math.abs(h(x + 6, z) - h(x - 6, z)) / 12,
+    Math.abs(h(x, z + 6) - h(x, z - 6)) / 12) <= lim;
+}
+function crestLine(add, rng, h, x0, z0, x1, z1, n, type, sc, jit = 3) {
+  for (let i = 0; i <= n; i++) {
+    const t = n ? i / n : 0.5;
+    const x = x0 + (x1 - x0) * t + (rng() - 0.5) * jit * 2, z = z0 + (z1 - z0) * t + (rng() - 0.5) * jit * 2;
+    if (!slopeOk(h, x, z)) continue;
+    add(type, x, z, rng() * 6, sc[0] + rng() * (sc[1] - sc[0]));
+  }
+}
+function crestArc(add, rng, h, cx, cz, r, a0, a1, n, type, sc) {
+  for (let i = 0; i <= n; i++) {
+    const a = a0 + (a1 - a0) * i / n;
+    const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+    if (!slopeOk(h, x, z)) continue;
+    add(type, x, z, rng() * 6, sc[0] + rng() * (sc[1] - sc[0]));
+  }
+}
+
+/* ============ l07 铁道丘陵(WoT 式攻防路线: 一主攻+两迂回+中央争夺点) ============
+   路线语法(全部复用已验证原语, 几何坐标/尺寸原创, 不照搬任何现成地图布局):
+   ① 中央走廊浅谷 = 主攻线(南出生直通中央台地东坡道)
+   ② 西翼岭+西峰(西坡道) = 西线迂回(村庄硬掩体 + 制高点)
+   ③ 东铁路路基(双坡道台地) = 东线射击线 + 壕前逐段推进
+   ④ 中央台地山 = 争夺焦点: 东南坡道可上(两条径向登顶路), 西北悬崖+碎石围台不可攀
+   ⑤ 反坦克壕横贯北半球, 双缺口 —— 过壕必须选边(西村庄 or 东铁路) */
+function terrainL07(x, z) {
+  let h = 6 + fbm((x + 400) / SIZE, (z + 400) / SIZE) * 4;      // 丘陵基底
+  // 西翼岭(南北长垄, 可平走的西线迂回): z=60 处鞍部下凹成缺口(视线/火力分割)
+  h += gauss(x + 250, 55) * 7 * (1 - gauss(z - 60, 40) * 0.55);
+  // 东铁路路基(高 5m 台地, u=0.32/0.68 两条登坡道): 脊顶平带 = 东线射击线
+  h += ridgeSeg(x, z, 300, 250, 300, -250, 10, 5, [0.32, 0.68], 38);
+  // 中央台地山(地图心脏): soft=1.2 把"墙根 4m 内 78°"改为 ~9m 裙摆 66°(仍不可攀),
+  // 立面不再一刀切; foot=16 崖脚碎石围台(墙→缓台→平地三段轮廓); 三道坡面浅垄碎"一坡到顶"
+  h += cliffHill(x, z, 0, -30, 14, Math.PI / 4, 7.5, 48, { soft: 1.2, foot: 16, ridges: [0.34, 0.58, 0.8] });
+  // 西峰(H12, 西坡道): 西线制高点, 与中央山互为犄角
+  h += cliffHill(x, z, -190, -60, 12, -Math.PI / 2, 7, 44, { soft: 1.2, foot: 14 });
+  // 中央走廊浅谷(主攻线): x≈0 南北向缓降 2m, 破无遮蔽机枪直射
+  h -= gauss(x * 0.9, 32) * 2.0 * ss(-60, 20, z) * (1 - ss(240, 330, z));
+  // 反坦克壕(东西横贯 z≈-130, 双缺口 x=-60/x=150): 陡壁不可攀, 过壕必须选边
+  const ditchD = distSeg(x, z, -330, -140, 330, -120);
+  const gates = Math.max(ss(30, 9, Math.abs(x + 60)), ss(30, 9, Math.abs(x - 150)));
+  h -= cliffBump(ditchD, 6, 10) * (1 - gates);
+  // 壕前弹坑带
+  { const r = mulberry32(20261031); for (let i = 0; i < 12; i++) { const c = { x: -180 + r() * 360, z: -70 + r() * 70, r: 3.5 + r() * 3, d: 0.8 + r() * 0.7 }; h -= gauss(Math.hypot(x - c.x, z - c.z), c.r) * c.d; } }
+  // 中场微起伏
+  h += (n5((x + 400) / SIZE, (z + 400) / SIZE) - 0.5) * 1.0;
+  // 北向护脊(敌军出生保护): 中门低口
+  h += gauss(z + 230, 42) * 18 * (1 - ss(20, 70, Math.abs(x)) * 0.85);
+  // 南出生带压平
+  const spawnFlat = ss(115, 72, Math.hypot(x, z - 335));
+  h = h * (1 - spawnFlat) + 6.5 * spawnFlat;
+  // 边界山
+  const bx = Math.max(Math.abs(x) - (352 + 20 * n4((x + 400) / SIZE, 0.4)), 0);
+  const bz = Math.max(Math.abs(z) - (352 + 20 * n4(0.6, (z + 400) / SIZE)), 0);
+  h += ss(0, 45, Math.hypot(bx, bz)) * 55;
+  return h;
+}
+function coversL07(add, rng) {
+  const T = terrainL07;
+  // 中央台地山顶工事(守军硬掩体环): 南→东→北弧(进攻方仰攻第一眼看到的"要塞"), 崖侧(西)够不上不布
+  for (let i = 0; i <= 5; i++) {
+    const a = Math.PI / 2 - Math.PI * i / 5, rr = 20 + (rng() - 0.5) * 8;
+    const x = Math.cos(a) * rr, z = -30 + Math.sin(a) * rr;
+    if (rng() < 0.5) add('trap', x, z, rng() * 3);
+    else if (rng() < 0.75) add('wall', x, z, rng() * 3, 1.05);
+    else add('wreck', x, z, rng() * 3);
+  }
+  add('rock', -6, -24, rng() * 6, 1.4); add('rock', 8, -38, rng() * 6, 1.2);   // 顶面孤石(卖头位标记)
+  // 两座山的地形感知配套: 崖缘石 + 坡腰灌木(crestArc 过滤陡处) + hillCovers 顶面孤树
+  crestArc(add, rng, T, 0, -30, 9, Math.PI * 0.9, Math.PI * 1.9, 4, 'rock', [1.3, 1.7]);
+  crestArc(add, rng, T, -190, -60, 8, -Math.PI * 0.9, Math.PI * 0.1, 4, 'rock', [1.2, 1.6]);
+  hillCovers(add, rng, 0, -30, Math.PI / 4, 48);
+  hillCovers(add, rng, -190, -60, -Math.PI / 2, 44);
+  // 中央走廊(主攻线)灌木节奏点 + 草垛
+  for (const [bx, bz] of [[0, 250], [0, 180], [0, 110], [0, 40], [14, -8]]) bushPatch(add, rng, bx, bz, 3);
+  add('haystack', -18, 220, 0, 1.1); add('haystack', 22, 160, 0, 1.0); add('wreck', 6, 84, 1.4);
+  // 西村庄(西线硬掩体群): 农舍+谷仓+残垣+围墙
+  add('house', -150, 120, 0.3, 1); add('barn', -176, 136, 1.2, 1); add('house', -126, 142, -0.5, 0.95);
+  add('ruin', -162, 104, 0.8); add('wall', -140, 130, 0.2, 1.1); add('wall', -116, 120, -0.3, 1);
+  add('haystack', -172, 112, 0, 1.1); add('wreck', -132, 106, 2.1);
+  bushPatch(add, rng, -158, 96, 3); bushPatch(add, rng, -118, 128, 2);
+  // 东南农庄(南线歇脚点) + 西南小林
+  add('barn', 180, 180, 0.4, 1); add('house', 204, 168, -0.8, 0.95); add('haystack', 168, 196, 0, 1.05);
+  for (let i = 0; i < 8; i++) add('tree', -268 + rng() * 40, 120 + rng() * 160, rng() * 6, 0.85 + rng() * 0.4);
+  // 东铁路: 脊顶棱线巨石(crestLine 沿脊, 坡陡处自动跳过) + 坡道口残骸标记
+  crestLine(add, rng, T, 300, 240, 300, -240, 13, 'rock', [1.2, 1.7], 2.5);
+  add('wreck', 300, 90, 1.9); add('rock', 296, 90, rng() * 6, 1.3);
+  add('wreck', 300, -90, 0.7); add('rock', 304, -90, rng() * 6, 1.3);
+  bushPatch(add, rng, 268, 60, 3); bushPatch(add, rng, 272, -40, 3);
+  // 反坦克壕沿线: 树/草线标走向 + 缺口两侧拒马残骸(缺口不堵)
+  for (let t = -320; t <= 320; t += 26) {
+    if (Math.abs(t + 60) < 34 || Math.abs(t - 150) < 34) continue;
+    add(rng() < 0.35 ? 'tree' : 'bush', t + (rng() - 0.5) * 10, -130 + Math.sin(t * 0.05) * 10 + (rng() - 0.5) * 8, rng() * 6, 0.8 + rng() * 0.5);
+  }
+  add('trap', -88, -136, rng() * 3); add('trap', -32, -138, rng() * 3);
+  add('trap', 122, -128, rng() * 3); add('trap', 178, -124, rng() * 3);
+  add('wreck', -60, -130, 1.9); add('wreck', 150, -124, 0.7);
+  // 西翼岭脊线树列(西线迂回视觉引导) + 全场散岩
+  for (let z = -240; z <= 240; z += 34) add('tree', -250 + (rng() - 0.5) * 16, z, rng() * 6, 0.85 + rng() * 0.4);
+  for (let i = 0; i < 12; i++) add('rock', -220 + rng() * 440, -260 + rng() * 520, rng() * 6, 0.9 + rng() * 0.7);
+  // 边界树(四缘, 防贴边穿行)
+  for (let i = 0; i < 24; i++) { const s = rng() < 0.5 ? -1 : 1; add('tree', s * (356 + rng() * 30), -350 + rng() * 700, rng() * 6, 0.9 + rng() * 0.4); }
+  for (let i = 0; i < 12; i++) { const s = rng() < 0.5 ? -1 : 1; add('tree', -350 + rng() * 700, s * (356 + rng() * 30), rng() * 6, 0.9 + rng() * 0.4); }
+  // ---- 评审预留(追加在随机流末尾) ----
+  add('haystack', -88, -108, 0, 1.0); add('wreck', -96, -100, 1.2);   // 西缺口出口第一拍遮蔽
+  add('haystack', 122, -104, 0, 1.0); add('wreck', 132, -98, 1.6);    // 东缺口出口第一拍遮蔽
+  bushPatch(add, rng, 22, -70, 3); bushPatch(add, rng, -24, -66, 3);  // 壕前待机区草丛
+}
+
 /* ============ 地图定义 ============ */
 const MAPS = {
   l01: {
@@ -802,6 +934,34 @@ const MAPS = {
       { name: '北村守军', enemies: [
         { type: 'stug3', pos: [-64, -238], yaw: 0.3, personality: 'sniper', hold: true },
         { type: 'tiger1', pos: [22, -246], yaw: 0, personality: 'hold', patrol: [[22, -246], [-14, -238], [-40, -210]] } ] }
+    ]
+  },
+  l07: {
+    theme: 'grass',
+    dir: 'l07-railhill', name: '铁道 · 丘陵争夺', seed: 20261031,
+    briefing: '三条路线决定胜负：中央走廊直通台地东坡（缓但无遮蔽），西线村庄绕后夺西峰，东线铁路台地稳步推进。反坦克壕横贯北半球只剩两处缺口——过壕必须选边，中央台地的山顶工事属于先到的人。',
+    terrain: terrainL07, covers: coversL07,
+    lighting: { sunDir: [0.42, 0.78, 0.28], sunColor: [1.0, 0.96, 0.88], sunIntensity: 1.2, ambient: 0.52, ambientColor: [0.6, 0.7, 0.88], fogColor: [0.82, 0.86, 0.9], fogDensity: 0.0011, skyTop: [0.34, 0.54, 0.84], skyBottom: [0.86, 0.89, 0.94] },
+    player: {
+      spawn: [0, 335, Math.PI],
+      spawns: [
+        [-240, 244, Math.PI], [240, 244, Math.PI], [0, 192, Math.PI], [-124, 196, Math.PI],
+        [100, 300, Math.PI], [-60, 300, Math.PI], [-160, 300, Math.PI], [20, 276, Math.PI],
+        [0, 328, Math.PI], [-288, 348, Math.PI], [288, 348, Math.PI], [192, 348, Math.PI]
+      ]
+    },
+    waves: [
+      { name: '走廊巡逻队', enemies: [
+        { type: 'cromwell', pos: [-30, 150], yaw: Math.PI, personality: 'flanker', patrol: [[-30, 150], [40, 120], [-10, 60]] },
+        { type: 't34', pos: [70, 100], yaw: Math.PI, personality: 'flanker', patrol: [[70, 100], [20, 70], [80, 30]] } ] },
+      { name: '铁路线与西村守军', enemies: [
+        { type: 'panther', pos: [300, 90], yaw: Math.PI, personality: 'sniper', hold: true },       // 东铁路脊顶(西向射击线)
+        { type: 'su100', pos: [-190, -30], yaw: 0.4, personality: 'sniper', hold: true },           // 西峰顶(瞰西线与中央)
+        { type: 'm36', pos: [150, -96], yaw: -1.2, personality: 'sniper', hold: true } ] },         // 东缺口内侧
+      { name: '中央台地守军', enemies: [
+        { type: 'tiger1', pos: [0, -55], yaw: 0, personality: 'hold', hold: true },                 // 台地顶(南向俯瞰走廊)
+        { type: 'is2', pos: [-24, -68], yaw: -0.6, personality: 'hold', hold: true },
+        { type: 't3485', pos: [-60, -110], yaw: 0.3, personality: 'flanker', patrol: [[-60, -110], [20, -100], [-40, -60]] } ] }
     ]
   }
 };

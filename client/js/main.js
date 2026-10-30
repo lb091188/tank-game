@@ -176,9 +176,9 @@ SF.Main = (() => {
   /* ---------- 画质分档: 高(默认, 与旧版一致)/中/低; 分辨率与阴影可实时切换, MSAA 需重开战斗 ---------- */
   const GFX = (() => {
     const PRESETS = {
-      high: { dpr: 2, msaa: true, shadowRes: 2048, shadowHz: 30 },
-      mid: { dpr: 1.5, msaa: true, shadowRes: 1024, shadowHz: 24 },
-      low: { dpr: 1.25, msaa: false, shadowRes: 1024, shadowHz: 15 }
+      high: { dpr: 2, msaa: true, shadowRes: 2048, shadowHz: 30, bump: true, aces: true },
+      mid: { dpr: 1.5, msaa: true, shadowRes: 1024, shadowHz: 24, bump: false, aces: true },
+      low: { dpr: 1.25, msaa: false, shadowRes: 1024, shadowHz: 15, bump: false, aces: false }
     };
     let preset = 'high';
     try { const s = JSON.parse(localStorage.getItem('sf_gfx') || '{}'); if (PRESETS[s.preset]) preset = s.preset; } catch (e) { }
@@ -227,6 +227,12 @@ SF.Main = (() => {
     renderer.setPixelRatio(Math.min(devicePixelRatio, G.dpr));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // 色彩管线: 线性光照 + sRGB 输出(修 r128 默认线性直出的发灰/低饱和) —— 正确性修复, 全档位常开
+    // (配套: assets.js 色彩贴图与 GLB 内嵌贴图均标记 sRGBEncoding 正确解码)
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    // ACES 高光滚降: 每像素成本较高(SwiftShader/集显敏感), 归入画质档(high/mid 开, low 关)
+    renderer.toneMapping = G.aces ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+    renderer.toneMappingExposure = G.aces ? 0.6 : 0.45;   // 无 ACES 的低档直出更亮, 曝光补偿保持跨档一致
     document.getElementById('game').appendChild(renderer.domElement);
     canvas = renderer.domElement;
     canvas.tabIndex = -1;
@@ -248,7 +254,10 @@ SF.Main = (() => {
         side: THREE.BackSide, depthWrite: false, fog: false,
         uniforms: { top: { value: new THREE.Color(...L.skyTop) }, bottom: { value: new THREE.Color(...L.skyBottom) } },
         vertexShader: 'varying float h; void main(){ h = normalize(position).y; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-        fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying float h; void main(){ gl_FragColor = vec4(mix(bottom, top, clamp(h*1.6+0.08,0.0,1.0)), 1.0); }'
+        // ShaderMaterial 不吃 renderer.outputEncoding 的自动转换, 手动做线性→sRGB(与地形/掩体同管线)
+        fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying float h;' +
+          'vec3 lin2srgb(vec3 c){ return mix(c*12.92, pow(c, vec3(0.41666))*1.055-0.055, step(vec3(0.0031308), c)); }' +
+          'void main(){ gl_FragColor = vec4(lin2srgb(mix(bottom, top, clamp(h*1.6+0.08,0.0,1.0))), 1.0); }'
       })
     );
     scene.add(sky);
@@ -266,10 +275,10 @@ SF.Main = (() => {
     sunLight = { light: sun, dir: sd };
     scene.add(new THREE.HemisphereLight(new THREE.Color(...L.ambientColor), 0x39412e, L.ambient));
 
-    // 地形与掩体
+    // 地形与掩体(collision = build-collision.js 烘焙的轮廓多边形, 与服务器 srv-sim 同源)
     const terrain = new SF.Terrain(SF.Assets.maps[SF.Garage.selMap].heights, map.terrain);
-    scene.add(terrain.buildMesh(map.theme || 'grass'));
-    const covers = new SF.Models.CoverField(map, terrain, scene);
+    scene.add(terrain.buildMesh(map.theme || 'grass', G.bump));   // bumpMap 归画质档(high 开)
+    const covers = new SF.Models.CoverField(map, terrain, scene, SF.Assets.maps[SF.Garage.selMap].collision);
     syncAIWorld(terrain, map, covers);   // worker 模式: 先注入世界, 后面 spawnWave 才能下发 AI
 
     // 玩家(PVE 修改器: 克隆 spec 应用配件倍率, 不污染全局配置; 联机不生效)

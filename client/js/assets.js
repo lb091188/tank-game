@@ -8,6 +8,7 @@ SF.Assets = (() => {
   const A = { models: {}, maps: {}, sounds: {}, textures: {} };
   const modelJobs = new Map();   // type → Promise(并发去重)
   const mapJobs = new Map();     // id → Promise
+  const hitGeoJobs = new Map();  // type → Promise(命中几何, 并发去重)
 
   const mainV = (() => {
     try {
@@ -62,7 +63,13 @@ SF.Assets = (() => {
   function loadGLB(url) {
     return new Promise((resolve, reject) => {
       fetch(ver(url)).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
-        .then(buf => new THREE.GLTFLoader().parse(buf, '', gltf => resolve(gltf), err => reject(err)))
+        .then(buf => new THREE.GLTFLoader().parse(buf, '', gltf => {
+          gltf.scene.traverse(o => {   // GLB 内嵌贴图按色彩贴图解码(与 outputEncoding=sRGB 配套)
+            const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+            for (const m of ms) if (m.map) m.map.encoding = THREE.sRGBEncoding;
+          });
+          resolve(gltf);
+        }, err => reject(err)))
         .catch(() => reject(new Error(`模型加载失败: ${url}`)));
     });
   }
@@ -77,7 +84,7 @@ SF.Assets = (() => {
   function loadTexture(name) {
     return new Promise(resolve => {
       new THREE.TextureLoader().load(ver(`assets/textures/${name}.jpg`),
-        tex => { tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 8; A.textures[name] = tex; resolve(tex); },
+        tex => { tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 8; tex.encoding = THREE.sRGBEncoding; A.textures[name] = tex; resolve(tex); },
         undefined, () => { console.warn(`贴图缺失(退回纯色): ${name}`); resolve(null); });
     });
   }
@@ -125,6 +132,19 @@ SF.Assets = (() => {
   A.getModel = getModel;
   A.hasModel = (type) => !!fileOf[type];
 
+  // 车型命中几何(抽取三角网 + 车体轮廓, build-models.js --bake-hitgeo 烘焙):
+  // 与 GLB 并行懒加载, 缺失仅警告 —— 判定自动回退 OBB 路径(存量行为), 不阻断战斗
+  function getHitGeo(type) {
+    if (SF.CFG.hitGeo[type]) return Promise.resolve(SF.CFG.hitGeo[type]);
+    if (hitGeoJobs.has(type)) return hitGeoJobs.get(type);
+    const p = fetchJSON(`assets/hitgeo/${type}.json`)
+      .then(g => { SF.CFG.hitGeo[type] = g; hitGeoJobs.delete(type); return g; })
+      .catch(() => { hitGeoJobs.delete(type); console.warn('[assets] 命中几何缺失(回退 OBB 判定):', type); });
+    hitGeoJobs.set(type, p);
+    return p;
+  }
+  A.getHitGeo = getHitGeo;
+
   // 一组坦克模型按需补载(开战/联机前调用; 全部缓存时瞬间完成不闪加载条)
   // 无模型的类型跳过并告警 —— 一辆半成品车不再炸掉整场加载(选车入口各自把关, 这里是最后兜底)
   A.ensureTanks = (types, onProgress) => {
@@ -132,11 +152,13 @@ SF.Assets = (() => {
     let done = 0;
     return Promise.all(list.map(t => {
       if (!fileOf[t]) { console.warn('[assets] 跳过无模型车型:', t); onProgress && onProgress(++done, list.length); return Promise.resolve(null); }
-      return getModel(t).finally(() => onProgress && onProgress(++done, list.length));
+      // 模型 + 命中几何并行拉取(判定数据缺失不阻断: probeTankMesh 自动回退 OBB)
+      return Promise.all([getModel(t), getHitGeo(t).catch(() => null)])
+        .finally(() => onProgress && onProgress(++done, list.length));
     }));
   };
 
-  // 地图(json+高程), 并发去重
+  // 地图(json+高程+掩体碰撞几何), 并发去重
   function ensureMap(id) {
     if (A.maps[id] && A.maps[id].heights) return Promise.resolve(A.maps[id]);
     if (mapJobs.has(id)) return mapJobs.get(id);
@@ -144,7 +166,11 @@ SF.Assets = (() => {
     const p = (async () => {
       const json = await fetchJSON(`assets/maps/${m.dir}/map.json`);
       const heights = await loadHeightmap(`assets/maps/${m.dir}/heightmap.png`, json.terrain);
-      A.maps[id] = { json, heights };
+      // 掩体轮廓多边形(build-collision.js 烘焙, 与服务器 srv-sim 同源):
+      // 缺失时 CoverField 退回 buildCover 的盒/圆(存量行为), 仅警告不阻断
+      const collision = await fetchJSON(`assets/maps/${m.dir}/collision.json`)
+        .catch(() => { console.warn('[assets] 掩体碰撞几何缺失(回退盒/圆):', m.dir); return null; });
+      A.maps[id] = { json, heights, collision };
       mapJobs.delete(id);
       return A.maps[id];
     })().catch(err => { mapJobs.delete(id); throw err; });

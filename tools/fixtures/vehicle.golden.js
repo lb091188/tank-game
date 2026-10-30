@@ -5,6 +5,9 @@
 // │ golden-trace 对账对象 = 被提取源(本快照) vs sim-engine 移植件, 两者炮塔段同源,
 // │ 故炮塔逻辑在此属【基线本体】而非走样; 与 HEAD 的炮塔差异 = 工作流明示例外(G8 申报项)。
 // │ 自检: tools/golden-trace.js --record 会对比 git HEAD 并打印此声明。
+// │ [2026-10-30 追加] 本快照含一处【有意行为修正】的非原样改动: L147 附近 steerAuth
+// │ 断带档 0.25→0(用户反馈"断带后还能转向"; WoT 口径=车体瘫痪)。除此之外保持原样;
+// │ 该行与 sim-engine.js 现实现同步, golden-trace.json 已随之重录。
 // └────────────────────────────────────────────────────────────────────────────
 // vehicle.js — 车辆控制器: 惯性行驶/车体炮塔回转/地形贴合/缩圈扩圈/模块损伤
 // 玩家键鼠与 AI 喂同一个 input 接口: {throttle, steer, aimYaw, aimPitch, fire}
@@ -144,8 +147,11 @@ SF.Tank = class {
       }
     }
 
-    /* --- 车体回转(可原地转向; 断带严重削弱) --- */
-    const steerAuth = trackBroken ? 0.25 : 1;
+    /* --- 车体回转(可原地转向; 断带=车体瘫痪, 炮塔仍可转) --- */
+    // [2026-10-30 有意行为修正] 0.25 → 0: 旧值叠加下方 clamp 下限 0.55 后, 断带停车了
+    // 还能以 ~14% 转速慢慢转轴(用户实测反馈"履带断了还能转向")。WoT 口径: 断带=不能动
+    // 也不能转, 6s 自动修复; 炮塔伺服不在此列。sim-engine.js 同款已改, 两侧同步。
+    const steerAuth = trackBroken ? 0 : 1;
     const yawRate = S.hullTraverse * input.steer * steerAuth * U.clamp(1 - Math.abs(this.speed) / (maxF * 2), 0.55, 1);
     this.yaw += yawRate * dt;
     this.lastYawRate = yawRate;

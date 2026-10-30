@@ -9,6 +9,11 @@
 //   (Util.rayObb 是 2D XZ slab, 无 pitch 轴/面法线/命中点, 不合装甲判定用 —— 新写 rayOBB3D),
 //   炮塔盒随 turretYaw、炮管盒随 gunPitch 复合变换; 输出最近命中 {t, 命中点, 面法线, zone, armor},
 //   浏览器 combat.js 与无头台共用同一实现(服务器可判伤, 零 THREE)。
+// 阶段3(像素级碰撞): probeTankMesh 用抽取三角面汤(SF.CFG.hitGeo, build-models.js
+//   --bake-hitgeo 生成, 每部位 0.1m 网格保留面积最大三角形)做 3D 线段-三角形求交, 与 OBB
+//   探针同构返回; 部位 AABB 宽相位 + 零 THREE, 数据缺失车型自动回退 probeTankOBB。
+//   移动碰撞同步升级: 车体/掩体轮廓多边形(fp, build-collision.js 烘焙)凸 SAT 推出,
+//   替代车体 OBB vs 掩体盒近似 —— 多边形数据缺失时回退原 OBB/圆路径。
 // 位级等价: 瞄准换算的四元数逐式复刻 vendored three.min.js(r128)的
 //   Quaternion.setFromEuler('YXZ')/conjugate(该版本 invert() 即 conjugate())/Vector3.applyQuaternion;
 //   散布/积分/碰撞逐行移植, Math.random 掷骰次序与旧实现一一对应 —— tools/golden-trace.js 对账。
@@ -46,18 +51,26 @@ SF.SimEngine = (() => {
     return (DENS[spec.cls] || 32) * (spec.sample.l * spec.sample.w) / (3.05 * 1.45);
   }
 
-  /* ---------- 掩体碰撞: 车体 OBB vs 掩体圆/OBB SAT 推出(models.js CoverField.collideTank 逐行移植)
-     单一实现两处引用: vehicle/引擎与 models.js 均走这里(主线程 CoverField 保留委托薄壳) ---------- */
+  /* ---------- 掩体碰撞: 车体 vs 掩体推出(models.js CoverField.collideTank 逐行移植)
+     单一实现两处引用: vehicle/引擎与 models.js 均走这里(主线程 CoverField 保留委托薄壳)。
+     阶段3 像素级: 双方都有轮廓多边形(fp)时走凸多边形 SAT(贴模型轮廓); 否则回退
+     车体 OBB vs 掩体圆/盒(存量路径, 数据缺失时行为与旧版完全一致) ---------- */
   function collideTank(t, list) {
     let nx = t.x, nz = t.z;
     const S = t.spec, hw = S.sample.w, hl = S.sample.l;
     const circ = Math.hypot(hw, hl);                     // 车体外接半径(快速剔除必须用真值, 否则会漏检)
     const cs = Math.cos(t.yaw), sn = Math.sin(t.yaw);
+    if (!t._fp) t._fp = (SF.CFG.hitGeo && SF.CFG.hitGeo[t.type] || {}).fp || null;   // 车体轮廓(懒挂, 命中几何加载后即生效)
     for (const c of list) {
       if (!c.blocksMove) continue;
       const dx0 = nx - c.x, dz0 = nz - c.z, rr = c.r + circ;
       if (dx0 * dx0 + dz0 * dz0 > rr * rr) continue;
-      if (c.shape === 'box') {
+      if (c.fp && t._fp) {
+        // 车体轮廓 vs 掩体轮廓: 凸多边形 SAT 最小平移推出
+        if (!c._fpP) c._fpP = { x: c.x, z: c.z, yaw: c.yaw || 0, pts: c.fp };
+        const push = SF.Util.polyPushOut({ x: nx, z: nz, yaw: t.yaw, pts: t._fp }, c._fpP);
+        if (push) { nx += push[0]; nz += push[1]; }
+      } else if (c.shape === 'box') {
         const push = SF.Util.obbPushOut({ x: nx, z: nz, yaw: t.yaw, hx: hw, hz: hl }, c);
         if (push) { nx += push[0]; nz += push[1]; }
       } else {
@@ -173,7 +186,9 @@ SF.SimEngine = (() => {
     }
 
     /* --- 车体回转(可原地转向; 断带严重削弱) --- */
-    const steerAuth = trackBroken ? 0.25 : 1;
+    // 断带=车体瘫痪(WoT): 不能动也不能转(旧实现 steerAuth=0.25, 叠加回转 clamp 下限 0.55
+    // 后停了还能以 ~14% 转速慢慢转轴); 炮塔伺服不在此列——断腿仍可转塔还击
+    const steerAuth = trackBroken ? 0 : 1;
     const yawRate = S.hullTraverse * input.steer * steerAuth * U.clamp(1 - Math.abs(t.speed) / (maxF * 2), 0.55, 1);
     t.yaw += yawRate * dt;
     t.lastYawRate = yawRate;
@@ -193,7 +208,7 @@ SF.SimEngine = (() => {
       const cosv = (Math.sin(t.yaw) * px2 + Math.cos(t.yaw) * pz2) / pl;   // 车头 vs 推出方向(纯方向, 不含速度)
       if (cosv < -0.5 && Math.abs(t.speed) > 1) t.speed *= 0.3;            // 迎面 60° 锥内才算顶撞
     }
-    // 车车碰撞: 含残骸(击毁的车也是实体); 车体 OBB 互推, 顶撞掉速
+    // 车车碰撞: 含残骸(击毁的车也是实体); 轮廓多边形互推(阶段3 像素级), 数据缺失回退 OBB 互推, 顶撞掉速
     // 快速剔除用真外接半径(hypot(半宽,半长)), 用小了会漏检头尾相触
     const me = { x: t.x, z: t.z, yaw: t.yaw, hx: S.sample.w, hz: S.sample.l };
     const myCirc = Math.hypot(S.sample.w, S.sample.l);
@@ -202,7 +217,11 @@ SF.SimEngine = (() => {
       const dx0 = t.x - o.x, dz0 = t.z - o.z;
       const rr = myCirc + Math.hypot(o.spec.sample.w, o.spec.sample.l);
       if (dx0 * dx0 + dz0 * dz0 > rr * rr) continue;
-      const push = U.obbPushOut(me, { x: o.x, z: o.z, yaw: o.yaw, hx: o.spec.sample.w, hz: o.spec.sample.l });
+      // 双方都有轮廓多边形 → 凸 SAT(贴模型); 否则 OBB(存量路径)
+      const oFp = o._fp || (o._fp = (SF.CFG.hitGeo && SF.CFG.hitGeo[o.type] || {}).fp || null);
+      const push = (t._fp && oFp)
+        ? SF.Util.polyPushOut({ x: me.x, z: me.z, yaw: t.yaw, pts: t._fp }, { x: o.x, z: o.z, yaw: o.yaw, pts: oFp })
+        : U.obbPushOut(me, { x: o.x, z: o.z, yaw: o.yaw, hx: o.spec.sample.w, hz: o.spec.sample.l });
       if (push) {
         me.x += push[0]; me.z += push[1];
         const plen = Math.hypot(push[0], push[1]) || 1;
@@ -595,5 +614,101 @@ SF.SimEngine = (() => {
     return best;
   }
 
-  return { updateTank, fire, makeShells, collideTank, massOf, aimToLocal, probeTankOBB, rayOBB3D, tankOBBFrames };
+  /* ---------- 阶段3: 坦克部位网格探针(像素级命中, 零 THREE) ----------
+     SF.CFG.hitGeo[type].zones: 每部位抽取三角面汤(父空间, 9 浮点/三角形) + AABB(bb)。
+     三级枢轴帧复用 tankOBBFrames; 线段两端变换到各空间局部系(刚体变换, 沿线参数 s 与
+     世界距离等长), 部位 AABB slab 宽相位 → 三角形 Möller–Trumbore 精测, 取最近。
+     与 probeTankOBB 同构返回 {distance, point, normal(世界系, 朝向来弹), zone, armor}。
+     面法线由 e1×e2 现算(扁平数组零分配); GLB 材质 doubleSided, 背面命中同样计入。 */
+  function rayAABBSlab(ax, ay, az, dx, dy, dz, len, cx, cy, cz, hx, hy, hz) {
+    let tmin = 0, tmax = len;
+    if (Math.abs(dx) < 1e-12) { if (ax < cx - hx || ax > cx + hx) return false; }
+    else {
+      let t1 = (cx - hx - ax) / dx, t2 = (cx + hx - ax) / dx;
+      if (t1 > t2) { const q = t1; t1 = t2; t2 = q; }
+      if (t1 > tmin) tmin = t1; if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return false;
+    }
+    if (Math.abs(dy) < 1e-12) { if (ay < cy - hy || ay > cy + hy) return false; }
+    else {
+      let t1 = (cy - hy - ay) / dy, t2 = (cy + hy - ay) / dy;
+      if (t1 > t2) { const q = t1; t1 = t2; t2 = q; }
+      if (t1 > tmin) tmin = t1; if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return false;
+    }
+    if (Math.abs(dz) < 1e-12) { if (az < cz - hz || az > cz + hz) return false; }
+    else {
+      let t1 = (cz - hz - az) / dz, t2 = (cz + hz - az) / dz;
+      if (t1 > t2) { const q = t1; t1 = t2; t2 = q; }
+      if (t1 > tmin) tmin = t1; if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return false;
+    }
+    return true;
+  }
+  function probeTankMesh(t, ox, oy, oz, dx, dy, dz, segLen) {
+    const geo = SF.CFG.hitGeo && SF.CFG.hitGeo[t.type];
+    if (!geo || !geo.zones || !geo.zones.length)   // 数据缺失车型: 回退 OBB 探针(行为同旧版)
+      return probeTankOBB(t, ox, oy, oz, dx, dy, dz, segLen);
+    const f = tankOBBFrames(t);
+    const spaces = { root: f.hull, turret: f.turret, gun: f.gun };
+    // 世界→各空间局部: local = Rᵀ·(world - base)(R 列=局部轴; 刚体变换保距)
+    const loc = {};
+    for (const k in spaces) {
+      const sp = spaces[k], R = sp.R, b = sp.base;
+      const wx = ox - b.x, wy = oy - b.y, wz = oz - b.z;
+      loc[k] = {
+        ax: wx * R.ex.x + wy * R.ex.y + wz * R.ex.z,
+        ay: wx * R.ey.x + wy * R.ey.y + wz * R.ey.z,
+        az: wx * R.ez.x + wy * R.ez.y + wz * R.ez.z,
+        dx: dx * R.ex.x + dy * R.ex.y + dz * R.ex.z,
+        dy: dx * R.ey.x + dy * R.ey.y + dz * R.ey.z,
+        dz: dx * R.ez.x + dy * R.ez.y + dz * R.ez.z
+      };
+    }
+    let best = null;
+    for (const z of geo.zones) {
+      const L = loc[z.p] || loc.root;
+      const bb = z.bb;
+      if (!rayAABBSlab(L.ax, L.ay, L.az, L.dx, L.dy, L.dz, segLen,
+        (bb[0] + bb[3]) / 2, (bb[1] + bb[4]) / 2, (bb[2] + bb[5]) / 2,
+        (bb[3] - bb[0]) / 2, (bb[4] - bb[1]) / 2, (bb[5] - bb[2]) / 2)) continue;
+      const tris = z.tris;
+      for (let i = 0; i < tris.length; i += 9) {
+        const ax = tris[i], ay = tris[i + 1], az = tris[i + 2];
+        const e1x = tris[i + 3] - ax, e1y = tris[i + 4] - ay, e1z = tris[i + 5] - az;
+        const e2x = tris[i + 6] - ax, e2y = tris[i + 7] - ay, e2z = tris[i + 8] - az;
+        // P = D × e2
+        const pvx = L.dy * e2z - L.dz * e2y, pvy = L.dz * e2x - L.dx * e2z, pvz = L.dx * e2y - L.dy * e2x;
+        const det = e1x * pvx + e1y * pvy + e1z * pvz;
+        if (det > -1e-12 && det < 1e-12) continue;   // 射线与三角形平面平行
+        const inv = 1 / det;
+        const tvx = L.ax - ax, tvy = L.ay - ay, tvz = L.az - az;
+        const u = (tvx * pvx + tvy * pvy + tvz * pvz) * inv;
+        if (u < 0 || u > 1) continue;
+        // Q = T × e1
+        const qvx = tvy * e1z - tvz * e1y, qvy = tvz * e1x - tvx * e1z, qvz = tvx * e1y - tvy * e1x;
+        const v = (L.dx * qvx + L.dy * qvy + L.dz * qvz) * inv;
+        if (v < 0 || u + v > 1) continue;
+        const s = (e2x * qvx + e2y * qvy + e2z * qvz) * inv;
+        if (s < 0 || s > segLen) continue;
+        if (best && s >= best.distance) continue;
+        // 面法线(局部, 朝向来弹) → 世界(R·n); 必须归一化 —— e1×e2 模长=2×面积,
+        // 抽取三角形面积大, 不归一会让承弹方的 incidence 计算(acos 钳位)畸变出虚假跳弹
+        let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        if (nx * L.dx + ny * L.dy + nz * L.dz > 0) { nx = -nx; ny = -ny; nz = -nz; }
+        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        const R = (spaces[z.p] || spaces.root).R;
+        best = {
+          distance: s,
+          point: { x: ox + dx * s, y: oy + dy * s, z: oz + dz * s },
+          normal: { x: R.ex.x * nx + R.ey.x * ny + R.ez.x * nz, y: R.ex.y * nx + R.ey.y * ny + R.ez.y * nz, z: R.ex.z * nx + R.ey.z * ny + R.ez.z * nz },
+          zone: z.z, armor: z.armor
+        };
+      }
+    }
+    return best;
+  }
+
+  return { updateTank, fire, makeShells, collideTank, massOf, aimToLocal, probeTankOBB, probeTankMesh, rayOBB3D, tankOBBFrames };
 })();

@@ -53,6 +53,7 @@ SF.Pickups = (() => {
       c.beginPath(); c.moveTo(-8, 26); c.lineTo(-8, -4); c.arc(0, -4, 8, Math.PI, 0); c.lineTo(8, 26); c.closePath(); c.fill();
     }
     iconTex[type] = new THREE.CanvasTexture(cv);
+    iconTex[type].encoding = THREE.sRGBEncoding;   // 色彩贴图: 与 renderer.outputEncoding 配套解码
     iconURL[type] = cv.toDataURL();
     return iconTex[type];
   }

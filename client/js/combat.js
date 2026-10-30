@@ -27,6 +27,7 @@ SF.FX = class {
     grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.4, 'rgba(255,255,255,0.5)'); grad.addColorStop(1, 'rgba(255,255,255,0)');
     cx.fillStyle = grad; cx.fillRect(0, 0, 64, 64);
     this.glowTex = new THREE.CanvasTexture(cv);
+    this.glowTex.encoding = THREE.sRGBEncoding;   // 色彩贴图: 与 renderer.outputEncoding 配套解码
 
     // 烟雾 sprite 池
     this.smokes = [];
@@ -164,7 +165,8 @@ SF.FX = class {
    弹的数值(散布偏转/分段积分/下坠/地形/掩体遮挡/近弹粗筛/部位命中)全在 sim-engine 弹场(零 THREE,
    服务端权威可复用); 本类只保留表现钩子(拖尾/火花/爆炸音)。阶段2 起 弹-车精确命中走
    SF.SimEngine.probeTankOBB(部位盒表 3D 线段-OBB 求交, 评审修改要求#3: Util.rayObb 是 2D XZ slab
-   无 pitch/法线/命中点不可用) —— 浏览器与服务器同一实现, 判中后调 vehicle.takeHit 结算。 */
+   无 pitch/法线/命中点不可用); 阶段3 升级 probeTankMesh(抽取三角网, 贴模型轮廓, 数据缺失
+   自动回退 OBB) —— 浏览器与服务器同一实现, 判中后调 vehicle.takeHit 结算。 */
 SF.Shells = class {
   constructor(scene, fx) {
     this.scene = scene; this.fx = fx;
@@ -180,9 +182,10 @@ SF.Shells = class {
       onPlayerMiss: (p) => SF.Bus.emit('playerMiss', { point: p }),
       onNearMiss: (sh) => SF.Bus.emit('shellFrom', { x: sh.owner.x, z: sh.owner.z }),
       onKill: (sh) => { if (sh.trailLine) { sh.trailLine.visible = false; sh.trailLine = null; } },
-      // 弹-车精确命中(注入回调): 部位 OBB 3D 求交 → {distance, point, normal(世界面法线), zone, armor} | null
+      // 弹-车精确命中(注入回调): 阶段3 三角网探针(贴模型轮廓; hitGeo 缺失自动回退 OBB)
+      // → {distance, point, normal(世界面法线), zone, armor} | null
       probeTank: (sh, tk, ox, oy, oz, dx, dy, dz, segLen) =>
-        SF.SimEngine.probeTankOBB(tk, ox, oy, oz, dx, dy, dz, segLen),
+        SF.SimEngine.probeTankMesh(tk, ox, oy, oz, dx, dy, dz, segLen),
       // takeHit 的 hitInfo.point/normal 会进 Bus 事件(HUD.dmgNumber 对 point 调 .clone()), 保持 THREE 向量契约
       onHitTank: (sh, tk, hit, segDir) => tk.takeHit(sh.owner, { pen: sh.pen, dmg: sh.dmg, cal: sh.cal },
         { zone: hit.zone, armor: hit.armor,

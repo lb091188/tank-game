@@ -3,7 +3,7 @@
 //
 // 测什么: 纯数值世界(真 heightmap + 真掩体碰撞表)里, 两辆真车(SF.SimEngine.updateTank 全量数值模拟)
 // 各由一套 SF.AI 原封驱动(直读 engine 状态, 只经 input{} 开车), 引擎弹场做数值弹道积分,
-// 弹-车命中走注入的数值裁判(阶段1 接缝: 浏览器侧同接缝是 GLB, 阶段2 换 OBB)。
+// 弹-车命中走注入的数值裁判(阶段3: 三角网探针 probeTankMesh, 与浏览器 combat.js/服务器 srv-sim 同一实现)。
 // 验收(ask 门禁④): 60s 全程零 NaN / 双方有位移 / 同种子双跑 stdout 逐字节一致。
 //
 // 结构(供阶段3 服务器权威复用): loadAll() 整包装载(simcore→config→sim-engine→ai, 全程 window 垫片,
@@ -38,6 +38,10 @@ function loadAll() {
   for (const f of ['simcore.js', 'config.js', 'sim-engine.js', 'ai.js'])
     new Function('window', fs.readFileSync(path.join(CJS, f), 'utf8'))(globalThis);
   SF = globalThis.SF; U = SF.Util; CFG = SF.CFG;
+  // 命中几何(生产路径): 阶段3 起弹-车判定走 probeTankMesh(抽取三角网), 与浏览器/服务器同函数
+  for (const t of ['pz4', 'tiger1', 'stug3', 'is3', 'sherman', 't34'])
+    try { CFG.hitGeo[t] = JSON.parse(fs.readFileSync(path.join(ROOT, 'client', 'assets', 'hitgeo', t + '.json'), 'utf8')); }
+    catch (e) { console.warn('[sim-headless] 缺命中几何(回退 OBB):', t); }
 }
 
 /* ---------- PNG16 手解(ai-bench.js loadPNG16 同款) → SF.Sim.makeTerrain ---------- */
@@ -138,9 +142,10 @@ const HIT_R = 1.9, HIT_H = 2.4;    // 竖圆柱近似车体: 半径/高
 
 function makeJudge(emit) {
   return {
-    // 阶段2: 部位命中 = sim-engine 的 OBB 探针(部位盒表, 与浏览器 combat.js 同一实现)
+    // 阶段3: 部位命中 = sim-engine 的三角网探针(抽取面汤, 与浏览器 combat.js/服务器 srv-sim
+    // 同一实现; hitGeo 缺失车型自动回退 OBB)
     probeTank(sh, tk, ox, oy, oz, dx, dy, dz, segLen) {
-      return SF.SimEngine.probeTankOBB(tk, ox, oy, oz, dx, dy, dz, segLen);
+      return SF.SimEngine.probeTankMesh(tk, ox, oy, oz, dx, dy, dz, segLen);
     },
     // 承弹结算 = vehicle.js takeHit 可计算子集(等效甲/跳弹/过穿/模块掷点), 伤害事件走 Bus
     onHitTank(sh, tk, hit, segDir) {
@@ -183,7 +188,20 @@ function makeJudge(emit) {
 function runMatch() {
   loadAll();
   const { J, T } = loadTerrain('l04-steppe');   // 阶段2: 换开阔草原(l01 村掩体会吃弹, 干扰击毁链)
-  const coversList = J.covers.map(coverCol);
+  // 掩体碰撞表: bake 数据(collision.json, 与浏览器 CoverField/服务器 srv-sim 同源)优先,
+  // 缺失回退 coverCol 手调常量(存量行为)
+  let collision = null;
+  try { collision = JSON.parse(fs.readFileSync(path.join(MAPS, 'l04-steppe', 'collision.json'), 'utf8')); }
+  catch (e) { console.warn('[sim-headless] 无 collision.json, 掩体回退盒/圆'); }
+  const coversList = J.covers.map((c, i) => {
+    const col = coverCol(c);
+    const b = collision && collision.covers && collision.covers[i];
+    if (b && b.fp && Math.abs(b.x - col.x) < 1 && Math.abs(b.z - col.z) < 1) {
+      col.fp = b.fp; col.r = b.r; col.h = b.h;
+      col.blocksMove = b.blocksMove; col.blocksShells = b.blocksShells; col.blocksSpot = b.blocksSpot;
+    }
+    return col;
+  });
   const DT = CFG.sim.dt;
 
   // 双世界视图(ai.js 生产语义: SF.AI 都长在"敌军方", 目标池=world.mpTargets, 见 nearestPlain):

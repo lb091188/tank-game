@@ -13,7 +13,10 @@ SF.Terrain = class {
   }
 
   // 构建渲染网格: 顶点色按 theme(草原/城市/山岩) + 高度/坡度
-  buildMesh(theme = 'grass') {
+  // useBump=false(画质档 mid/low)时跳过 bumpMap 构建 —— 省每像素导数成本, 顶点色斑驳保留
+  buildMesh(theme = 'grass', useBump = true) {
+    // 确定性哈希噪声(无状态, 同点同值): 顶点色斑驳 + 程序化 bumpMap 共用
+    const h2 = (x, z) => { const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return s - Math.floor(s); };
     const P = {
       grass: { low: [0.44, 0.46, 0.30], mid: [0.32, 0.42, 0.20], mid2: [0.38, 0.47, 0.24], high: [0.44, 0.43, 0.41], slope: [0.45, 0.38, 0.26] },
       city: { low: [0.40, 0.40, 0.41], mid: [0.46, 0.46, 0.45], mid2: [0.38, 0.38, 0.39], high: [0.34, 0.34, 0.35], slope: [0.30, 0.30, 0.31] },
@@ -40,6 +43,10 @@ SF.Terrain = class {
         col = col.map((v, c) => SF.Util.lerp(v, lowc[c], SF.Util.clamp((9 - hh) / 6, 0, 1) * 0.7));   // 低地压暗
         const k = SF.Util.clamp((slope - 0.25) * 2.2, 0, 1);       // 陡 → 岩/土
         col = col.map((v, c) => SF.Util.lerp(v, (hh > 30 ? rock : dirt)[c], k));
+        // 斑驳: 7m 色块 ±10%(干湿/肥瘦斑块) + 逐顶点细粒 ±5%(破顶点色大平板)
+        const mott = (h2(Math.floor(x / 7.3), Math.floor(z / 7.3)) - 0.5) * 0.10
+                   + (h2(Math.floor(x / 3.1) + 51, Math.floor(z / 3.1) + 17) - 0.5) * 0.05;
+        col = col.map(v => v * (1 + mott));
         if (theme === 'city') {                                     // 城市街道网格(沥青深灰)
           const streetX = Math.abs(((x + 39) % 78 + 78) % 78 - 39) < 9;
           const streetZ = Math.abs(((z + 39) % 78 + 78) % 78 - 39) < 9;
@@ -60,6 +67,30 @@ SF.Terrain = class {
     geo.computeVertexNormals();
     // 主题贴图(ambientCG CC0): 顶点色相乘保留生物群系/坡面着色, 贴图补微观细节
     const TEX = { grass: ['grass', 150], city: ['asphalt', 170], rock: ['rock', 110], sand: ['rock', 130], winter: ['rock', 110] }[theme] || ['grass', 150];
+    // 程序化 bumpMap(仅 high 档): 值噪声(32px 平滑格 ≈ 贴图内 21cm 起伏)中点灰, 与 base 同 repeat, 补微观地表
+    let bump = null;
+    if (useBump) {
+      bump = (() => {
+        const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+        const g = cv.getContext('2d'), im = g.createImageData(128, 128);
+        const vn = (i, j) => {
+          const xi = Math.floor(i / 4), zi = Math.floor(j / 4), tx = i / 4 - xi, tz = j / 4 - zi;
+          const sx = tx * tx * (3 - 2 * tx), sz = tz * tz * (3 - 2 * tz);
+          const a = h2(xi, zi), b = h2(xi + 1, zi), c = h2(xi, zi + 1), d = h2(xi + 1, zi + 1);
+          const t = a + (b - a) * sx, u = c + (d - c) * sx;
+          return t + (u - t) * sz;
+        };
+        for (let j = 0; j < 128; j++) for (let i = 0; i < 128; i++) {
+          const o = (j * 128 + i) * 4, v = 96 + vn(i, j) * 96;
+          im.data[o] = im.data[o + 1] = im.data[o + 2] = v; im.data[o + 3] = 255;
+        }
+        g.putImageData(im, 0, 0);
+        const t = new THREE.CanvasTexture(cv);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        return t;
+      })();
+      bump.repeat.set(TEX[1], TEX[1]);
+    }
     const base = SF.Assets && SF.Assets.textures[TEX[0]];
     let mat;
     if (base) {
@@ -67,8 +98,8 @@ SF.Terrain = class {
       tex.needsUpdate = true;
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       tex.repeat.set(TEX[1], TEX[1]);
-      mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: tex });
-    } else mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+      mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: tex, bumpMap: bump, bumpScale: 0.5 });
+    } else mat = new THREE.MeshLambertMaterial({ vertexColors: true, bumpMap: bump, bumpScale: 0.5 });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     return mesh;

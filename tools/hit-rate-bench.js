@@ -47,6 +47,15 @@ for (const f of ['simcore.js', 'config.js', 'sim-engine.js'])
 const SF = globalThis.SF, CFG = SF.CFG, U = SF.Util;
 const A = CFG.armor, D2R = Math.PI / 180;
 
+/* ---------- mesh 判官数据: 烘焙命中几何(build-models.js --bake-hitgeo) → SF.CFG.hitGeo ---------- */
+const HITGEO_DIR = path.join(ROOT, 'client', 'assets', 'hitgeo');
+if (process.argv.includes('--judge') && process.argv[process.argv.indexOf('--judge') + 1] === 'mesh') {
+  for (const type of TYPES) {
+    try { SF.CFG.hitGeo[type] = JSON.parse(fs.readFileSync(path.join(HITGEO_DIR, type + '.json'), 'utf8')); }
+    catch (e) { console.error(`*** 缺命中几何 ${HITGEO_DIR}/${type}.json, 先 node tools/build-models.js --bake-hitgeo`); process.exit(1); }
+  }
+}
+
 /* ---------- 命中几何: build-models.js --emit-hit-geo → THREE 网格树(与 GLB 同源同变换) ---------- */
 const GEO_FILE = '/tmp/hit-geo.json';
 execSync(`node ${JSON.stringify(path.join(__dirname, 'build-models.js'))} --emit-hit-geo ${GEO_FILE}`, { stdio: 'pipe' });
@@ -128,6 +137,17 @@ function resolve(shooterSpec, tk, hit) {
   return 'nopen';
 }
 
+// 与 production 弹场同款 3.6m 粗筛(sim-engine.js:434-450): 两个判官必须同准入,
+// 否则 mesh 会打到 GLB 判官结构上够不着的炮管尖端(距炮塔中心 >3.6m), 比对失真
+function probeMeshFair(tk, ox, oy, oz, dx, dy, dz, segLen) {
+  const cy = tk.y + 1.5;
+  const ocx = tk.x - ox, ocy = cy - oy, ocz = tk.z - oz;
+  const proj = Math.max(0, Math.min(segLen, ocx * dx + ocy * dy + ocz * dz));
+  const qx = ox + dx * proj - tk.x, qy = oy + dy * proj - cy, qz = oz + dz * proj - tk.z;
+  if (Math.sqrt(qx * qx + qy * qy + qz * qz) > 3.6) return null;
+  return SF.SimEngine.probeTankMesh(tk, ox, oy, oz, dx, dy, dz, segLen);
+}
+
 /* ---------- 主流程 ---------- */
 function run(judge) {
   Math.random = mulberry32(SEED);
@@ -138,7 +158,9 @@ function run(judge) {
   const field = SF.SimEngine.makeShells({ onCreate() { }, onImpact() { }, onFlight() { }, onKill() { } }, Infinity);
   for (const type of TYPES) {
     const spec = CFG.vehicles[type];
-    const rig = judge === 'glb' ? buildTankRig(type) : null;
+    // rig 恒建: THREE.Object3D 构造消耗 Math.random(UUID) —— 判官间若不建 rig, 随机流
+    // 从第一发即错位, 与 GLB 基线比的不是同一批弹(实测 penRate 假漂移 +4pp 的来源)
+    const rig = buildTankRig(type);
     const tk = { type, spec, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, turretYaw: 0, gunPitch: 0 };
     if (judge === 'glb' && rig.turret) rig.turret.rotation.y = U.angDiff(tk.yaw, tk.turretYaw);
     for (const dist of DISTANCES) {
@@ -157,6 +179,7 @@ function run(judge) {
           const vlen = Math.sqrt(sh.vel.x ** 2 + sh.vel.y ** 2 + sh.vel.z ** 2);
           const ddx = sh.vel.x / vlen, ddy = sh.vel.y / vlen, ddz = sh.vel.z / vlen;
           const hit = judge === 'glb' ? probeGLB(rig, tk, sx, sy, sz, ddx, ddy, ddz, dist + 8)
+            : judge === 'mesh' ? probeMeshFair(tk, sx, sy, sz, ddx, ddy, ddz, dist + 8)
             : SF.SimEngine.probeTankOBB(tk, sx, sy, sz, ddx, ddy, ddz, dist + 8);
           stats.shells++;
           byDist[dist].shells++;

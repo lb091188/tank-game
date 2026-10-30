@@ -108,6 +108,32 @@ SF.Models = (() => {
     g.rotateY(Math.PI / 2);   // 挤出方向 Z → X(沿房宽)
     return g;
   }
+  // 不规则岩石二十面体(顶点噪声扰动, 棱角不规则): rock 主石 / ruin 瓦砾共用
+  function rockGeo() {
+    return geoCache.rock || (geoCache.rock = (() => {
+      const gg = new THREE.IcosahedronGeometry(1, 1);
+      const p = gg.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const k = 0.82 + (Math.sin(p.getX(i) * 5.3 + p.getY(i) * 3.1) * 0.5 + 0.5) * 0.36;   // 顶点扰动
+        p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.86, p.getZ(i) * k);
+      }
+      gg.computeVertexNormals();
+      return gg;
+    })());
+  }
+  // 灌木叶团球(12×8 段 + 顶点噪声扰动, 叶簇不规则感): bush / hedge 共用(7×5 段球棱角太假)
+  function bushGeo() {
+    return geoCache.bush || (geoCache.bush = (() => {
+      const gg = new THREE.SphereGeometry(1, 12, 8);
+      const p = gg.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const k = 0.86 + (Math.sin(p.getX(i) * 5.3 + p.getY(i) * 3.1 + p.getZ(i) * 4.7) * 0.5 + 0.5) * 0.28;
+        p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.94, p.getZ(i) * k);
+      }
+      gg.computeVertexNormals();
+      return gg;
+    })());
+  }
   function buildStonewall(g, w, h, thick, seed) {
     const rng = srand(seed);
     const mats = stoneWallMats();
@@ -129,11 +155,51 @@ SF.Models = (() => {
       g.add(r);
     }
   }
-  function buildCover(c, terrain) {
+  /* 掩体贴地倾斜(斜坡适配): 中心 ±2.5m 四点高差中心差分求梯度(口径同 simcore.js:45
+     gradAt 的 e=2.5; gradAt 只给模长, 这里要向量故内联)。倾角=atan(梯度) 时基面与地形
+     切平面精确平行 —— 放置中心高度则基面全周间隙≈0(解析可证), 不再"平地上一样布局"。
+     - 轴 a=(-gz,0,gx): 垂直于坡向的水平轴, 绕它倾 atan(梯度) 把掩体法线压向地形法线
+     - q = qTilt·qYaw: 世界空间倾斜 × 掩体朝向(倾斜跟随地形, 不随朝向歪)
+     - 倾角封顶 0.6rad(≈34°): 断崖上不贴着走(此类掩体 <5%, 平放反而自然)
+     - tree 例外: 树干必须垂直(只下沉不倾斜); 其余类型全部贴坡
+     - wreck 例外: 整车 6-8m 长, 常落断崖/台阶(足迹内高差 5m+)—— 按足迹最低点放置,
+       残骸半陷低处(击毁车辆合理形态), 平面段仍享受倾斜
+     - 下沉 0.1m: 抵消地形曲率/微起伏, 防 z-fighting; 倾斜型基面已平行, 均匀下沉全周贴合 */
+  const TILT_E = 2.5, TILT_MAX = 0.6, SINK = 0.1;
+  function groundCover(c, terrain, g) {
     const y = terrain.heightAt(c.x, c.z);
+    const yaw = c.yaw || 0;
+    // 残骸(整车 6-8m 长)常落在断崖/台阶上: 足迹内高差可达 5m+(l02 实测), 单平面倾斜
+    // 无能为力 → 按足迹最低点放置(残骸半陷低处, 击毁车辆的合理形态), 倾斜仍保留(平面段贴合)
+    let py = y;
+    if (c.type === 'wreck') {
+      const cs = Math.cos(yaw), sn = Math.sin(yaw);
+      let mn = y;
+      // 坦克局部系: 长≈±3.5m(z 向), 宽≈±1.75m(x 向) —— 按真实足迹采样(轴勿反)
+      for (let dx = -1.75; dx <= 1.75; dx += 0.875)
+        for (let dz = -3.5; dz <= 3.5; dz += 1.75)
+          mn = Math.min(mn, terrain.heightAt(c.x + cs * dx + sn * dz, c.z - sn * dx + cs * dz));
+      py = mn;
+    }
+    g.position.set(c.x, py - SINK, c.z);
+    const gx = (terrain.heightAt(c.x + TILT_E, c.z) - terrain.heightAt(c.x - TILT_E, c.z)) / (2 * TILT_E);
+    const gz = (terrain.heightAt(c.x, c.z + TILT_E) - terrain.heightAt(c.x, c.z - TILT_E)) / (2 * TILT_E);
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    if (c.type !== 'tree') {
+      const gm = Math.hypot(gx, gz);
+      if (gm > 1e-4) {
+        const ang = Math.min(Math.atan(gm), TILT_MAX);
+        const ax = -gz / gm, az = gx / gm;
+        const qTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(ax, 0, az), ang);
+        g.quaternion.copy(qTilt).multiply(qYaw);   // 先偏航后(世界空间)倾斜
+        return;
+      }
+    }
+    g.quaternion.copy(qYaw);
+  }
+  function buildCover(c, terrain) {
     const g = new THREE.Group();
-    g.position.set(c.x, y, c.z);
-    g.rotation.y = c.yaw || 0;
+    groundCover(c, terrain, g);
     let col = { type: c.type, blocksMove: true, blocksShells: true, x: c.x, z: c.z, r: 2, h: 3, shape: 'circle', yaw: c.yaw || 0 };
     // 方形掩体用 OBB 一比一碰撞(hx 半宽·局部x / hz 半长·局部z), r 退化为包围圆(快速剔除用)
     const OBB = (hx, hz) => ({ shape: 'box', hx, hz, yaw: c.yaw || 0, r: Math.hypot(hx, hz) });
@@ -171,7 +237,7 @@ SF.Models = (() => {
       const s = (c.scale || 1);
       const rng = srand(Math.abs(hash(c.x, c.z) * 6000) | 0);
       // 拟物: 沿墙线的叶团簇拥(深绿灌木球, 替代长方盒)
-      const geo = geoCache.bush || (geoCache.bush = new THREE.SphereGeometry(1, 7, 5));
+      const geo = bushGeo();
       const mats = [[0.30, 0.52, 0.20], [0.24, 0.44, 0.16], [0.36, 0.58, 0.24]].map(c => texMat(c, 'thatch', 3.5, 1.8));
       const N = 4;
       for (let i = 0; i < N; i++) {
@@ -188,16 +254,7 @@ SF.Models = (() => {
       const rockM = texMat([0.86, 0.85, 0.83], 'rock', 1.6, 1.2);
       const rockM2 = texMat([0.72, 0.71, 0.68], 'rock', 1.6, 1.2);
       // 主石: 二十面体顶点噪声扰动(不规则棱角) + 副石叠垒
-      const geo = geoCache.rock || (geoCache.rock = (() => {
-        const gg = new THREE.IcosahedronGeometry(1, 1);
-        const p = gg.attributes.position;
-        for (let i = 0; i < p.count; i++) {
-          const k = 0.82 + (Math.sin(p.getX(i) * 5.3 + p.getY(i) * 3.1) * 0.5 + 0.5) * 0.36;   // 顶点扰动
-          p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.86, p.getZ(i) * k);
-        }
-        gg.computeVertexNormals();
-        return gg;
-      })());
+      const geo = rockGeo();
       const m = new THREE.Mesh(geo, rockM);
       m.scale.set(2.1 * s, 1.8 * s, 1.8 * s);
       m.position.y = 0.9 * s;
@@ -214,19 +271,22 @@ SF.Models = (() => {
       g.add(m, m2, m3);
       col = { ...col, r: 2.5 * s, h: 3.3 * s };   // 坦克比例的巨石: 藏得住整车
     } else if (c.type === 'trap') {
-      // 拟物: 捷克刺猬(三根钢梁互交 + 中部焊接节点), 锈蚀贴图
+      // 拟物: 捷克刺猬(三根圆钢互交 + 中部焊接球节点 + 底部支脚), 锈蚀贴图
       const rustM = texMat([0.52, 0.52, 0.55], 'rust', 1, 1.2);
-      const beam = (rx, rz) => {
-        const b = new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.6, 0.2), rustM);
-        b.rotation.set(rx, 0, rz);
+      const barGeo = geoCache.trapBar || (geoCache.trapBar = new THREE.CylinderGeometry(0.085, 0.075, 2.6, 7));   // 圆钢(渐细)
+      const nodeGeo = geoCache.trapNode || (geoCache.trapNode = new THREE.IcosahedronGeometry(0.2, 1));           // 焊接节点
+      const footGeo = geoCache.trapFoot || (geoCache.trapFoot = new THREE.CylinderGeometry(0.05, 0.06, 0.5, 5));  // 支脚
+      const bar = (rx, rz, ry) => {
+        const b = new THREE.Mesh(barGeo, rustM);
+        b.rotation.set(rx, ry || 0, rz);
         b.position.y = 0.95;
         return b;
       };
-      const b1 = beam(0, 0.62), b2 = beam(0, -0.62), b3 = beam(0.62, 0);
-      b3.rotation.set(0.62, 0.35, 0.55);
-      const node = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.34), lambert([0.20, 0.19, 0.18]));
+      const b1 = bar(0, 0.62), b2 = bar(0, -0.62), b3 = bar(0.62, 0.35, 0.55);
+      const node = new THREE.Mesh(nodeGeo, lambert([0.20, 0.19, 0.18]));
       node.position.y = 0.95;
-      g.add(b1, b2, b3, node);
+      const foot = (fx, fz) => { const f = new THREE.Mesh(footGeo, rustM); f.position.set(fx, 0.22, fz); return f; };
+      g.add(b1, b2, b3, node, foot(0.45, 0.3), foot(-0.4, -0.25), foot(0.1, -0.45));
       col = { ...col, blocksShells: false, r: 1.2, h: 1.2 };
     } else if (c.type === 'tree') {
       const s = (c.scale || 1);
@@ -289,31 +349,47 @@ SF.Models = (() => {
     } else if (c.type === 'ruin') {
       const s = (c.scale || 1);
       const rng = srand(Math.abs(hash(c.x, c.z) * 4000) | 0);
-      const brickM = texMat([0.88, 0.83, 0.78], 'brick', 3, 2.2), dark = lambert([0.42, 0.34, 0.3]);
-      // 主断墙: 分段锯齿缺口(弹毁感)
+      const brickMats = [[0.88, 0.83, 0.78], [0.78, 0.72, 0.66], [0.83, 0.77, 0.70]].map(c => texMat(c, 'brick', 3, 2.2));
+      const dark = lambert([0.42, 0.34, 0.3]);
+      // 主断墙: 分段锯齿缺口(弹毁感) + 砖色差 + 朝向微扭(破"一整面同一色"的假)
       const W = 6 * s, segs = 4, sw = W / segs;
+      let tallI = 0, tallH = 0;
       for (let i = 0; i < segs; i++) {
         const segH = (2.6 + rng() * 1.9) * (i === 0 ? 1.05 : 1);
-        const seg = new THREE.Mesh(new THREE.BoxGeometry(sw * (0.96 + rng() * 0.08), segH, 0.5), brickM);
+        if (segH > tallH) { tallH = segH; tallI = i; }
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(sw * (0.96 + rng() * 0.08), segH, 0.5), brickMats[(rng() * 3) | 0]);
         seg.position.set(-W / 2 + sw * (i + 0.5), segH / 2, 0);
+        seg.rotation.y = (rng() - 0.5) * 0.04;
         g.add(seg);
+      }
+      // 残存窗洞(最高段上: 深色内凹 + 半截断楣微歪)
+      if (tallH > 2.8) {
+        const wx = -W / 2 + sw * (tallI + 0.5);
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.85 * s, 1.05 * s, 0.1), lambert([0.13, 0.11, 0.10]));
+        win.position.set(wx, tallH * 0.55, 0.26);
+        const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.95 * s, 0.14, 0.62), brickMats[2]);
+        lintel.position.set(wx, tallH * 0.55 + 0.6 * s, 0.02);
+        lintel.rotation.z = (rng() - 0.5) * 0.12;
+        g.add(win, lintel);
       }
       // 侧墙残段(高低不一)
       const w2h = 2.4 + rng() * 0.9;
-      const w2 = new THREE.Mesh(new THREE.BoxGeometry(0.5, w2h, 3.6 * s), brickM);
+      const w2 = new THREE.Mesh(new THREE.BoxGeometry(0.5, w2h, 3.6 * s), brickMats[1]);
       w2.position.set(-W / 2 - 0.25, w2h / 2, 2 * s);
       g.add(w2);
-      // 焦黑断梁(斜插)
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.2 * s, 0.16), lambert([0.16, 0.12, 0.09]));
+      // 焦黑断梁(圆木/钢梁, 斜插)
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 3.2 * s, 6), lambert([0.16, 0.12, 0.09]));
       beam.position.set(W * 0.2, 1.3, 0.8);
       beam.rotation.set(0.5, rng() * 3, 0.35);
       g.add(beam);
-      // 瓦砾堆: 碎砖+小石块
+      // 瓦砾堆: 不规则碎石(岩石同款噪声二十面体) + 碎砖, 替代方盒
+      const rubbleGeo = rockGeo();
       for (let i = 0; i < 5; i++) {
-        const rb = new THREE.Mesh(new THREE.BoxGeometry((0.4 + rng() * 0.7) * s, (0.2 + rng() * 0.3) * s, (0.3 + rng() * 0.5) * s),
-          rng() < 0.5 ? brickM : dark);
-        rb.position.set((rng() - 0.5) * W * 0.9, 0.15 * s, (rng() - 0.5) * 3.4 * s);
-        rb.rotation.y = rng() * 3;
+        const rb = new THREE.Mesh(rubbleGeo, rng() < 0.5 ? brickMats[1] : dark);
+        const rs = (0.25 + rng() * 0.5) * s;
+        rb.scale.set(rs, rs * (0.6 + rng() * 0.5), rs * (0.8 + rng() * 0.4));
+        rb.position.set((rng() - 0.5) * W * 0.9, rs * 0.35, (rng() - 0.5) * 3.4 * s);
+        rb.rotation.set(rng() * 3, rng() * 3, rng() * 3);
         g.add(rb);
       }
       const rub = new THREE.Mesh(new THREE.BoxGeometry(4.5 * s, 0.5, 2.6), dark); rub.position.set(0.6, 0.25, 0.6);
@@ -367,13 +443,13 @@ SF.Models = (() => {
         track1.position.set(-1.55, 0.35, 0);
         const track2 = track1.clone(); track2.position.x = 1.55;
         g.add(body, tur, gunB, track1, track2);
-        g.rotation.z = 0.03;
+        g.rotateZ(0.03);   // 局部侧倾(后乘于贴地倾斜之上; 勿用 rotation.z 赋值——会以 Euler 覆盖倾斜四元数)
       }
       col = { ...col, blocksShells: false, blocksSpot: true, ...OBB(1.75, 3.1), h: 2.4 };  // 残骸: 挡车挡视线, 不挡弹(WoT 击毁车不吸弹)
     } else if (c.type === 'bush') {
       const s = (c.scale || 1);
       // 多团簇拥的灌木丛: 茅草照片贴图(密集草束纹理) × 亮绿色调 —— 有叶簇质感且与地面深草拉开对比
-      const geo = geoCache.bush || (geoCache.bush = new THREE.SphereGeometry(1, 7, 5));
+      const geo = bushGeo();
       const mats = geoCache.bushMats || (geoCache.bushMats = [[0.50, 0.82, 0.34], [0.40, 0.66, 0.26], [0.66, 0.98, 0.50]].map(c => texMat(c, 'thatch', 3.5, 1.8)));
       const blob = (dx, dz, r, yy, gi) => {
         const m = new THREE.Mesh(geo, mats[gi % 3]);
@@ -519,7 +595,10 @@ SF.Models = (() => {
     for (const mesh of bushMeshList) mesh.castShadow = !bushSeeThrough;
   }
   class CoverField {
-    constructor(mapJson, terrain, scene) {
+    // collision = build-collision.js 烘焙的掩体轮廓({covers:[{x,z,yaw,h,r,flags,fp}]}, 与
+    // 服务器 srv-sim coverCol 合并同源): 存在即用轮廓多边形(fp)替代 buildCover 的盒/圆
+    // 近似(贴模型); 条目缺失时保留盒/圆(存量行为)
+    constructor(mapJson, terrain, scene, collision) {
       this.list = [];
       this.heightAt = terrain.heightAt;   // 遮挡计算注入地形采样(simcore, 与 worker 同源)
       this.group = new THREE.Group();
@@ -527,6 +606,11 @@ SF.Models = (() => {
       for (const c of mapJson.covers) {
         const { group, col } = buildCover(c, terrain);
         bakeCover(group, c, col, buckets);
+        const b = collision && collision.covers && collision.covers[this.list.length];
+        if (b && b.fp && Math.abs(b.x - col.x) < 1 && Math.abs(b.z - col.z) < 1) {
+          col.fp = b.fp; col.r = b.r; col.h = b.h;
+          col.blocksMove = b.blocksMove; col.blocksShells = b.blocksShells; col.blocksSpot = b.blocksSpot;
+        }
         this.list.push(col);
       }
       bushMatList.length = 0; bushMeshList.length = 0;
@@ -585,7 +669,7 @@ SF.Models = (() => {
   }
 
   return {
-    makeTank, CoverField,
+    makeTank, buildCover, CoverField,
     bushMats: () => bushMatList,
     setBushSeeThrough: (v) => { bushSeeThrough = v; applyBushSeeThrough(); },
     // 近距草透明的中心(玩家坐标), 每帧更新; 传 null 恢复全不透明
